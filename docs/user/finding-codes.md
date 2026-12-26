@@ -59,6 +59,7 @@ What the build chose where your conventions were silent, how it filled in the mo
 | `inferred.send-mode` | The conventions do not say whether sends into a bus are pre- or post-fader; the build chooses one and lists the channels it applies to. |
 | `input-list.column-not-followed` | A filled channel, DCA or mute-group cell in input.csv disagrees with the plan, because one changed after the other, so the cell has had no effect. |
 | `input-list.invalid` | The input list cannot be read; the message names the row and column at fault, and nothing from the file is used until it is corrected. |
+| `input-list.no-rows` | The input list has its columns and no rows yet, as a new show's does; add the inputs on step 02 before a build, which has nothing to build from an empty list. |
 | `input-list.patch-shorthand` | Patch cells in input.csv written as A, B or C plus a number are read as sockets on the desk's AES50 stage-box ports. |
 | `input-list.skipped` | Rows marked '-' in input.csv's order column are left out of this build; the finding lists them. |
 | `instructed-strips.entry-invalid` | One strip in the resolved conventions' list of instructed strips cannot be built from it, for the reason the message gives, so the model builds it instead. |
