@@ -43,6 +43,14 @@ Every column an input list may have, in the order Atoo writes them. Only the req
 
 **Column order does not matter**: every column is read by its header, so a list in any order loads the same. A header is read in any case and with spaces trimmed (`Name` is `name`), so a header naming one column twice is refused, and a Save keeps a file's own order. A file Atoo writes ([`atoo capture`](capture.md), or a new one) uses the order above. [`atoo capture`](capture.md) leaves out `order`, `preset` and `stagebox`, which a desk does not state. A column a Save adds goes in its place in that order: `patch` before `name`, `preset` after `phantom`.
 
+**A column Atoo does not know** (`Desc`, `Mic`, `Stand`, a sheet's own) is kept in the file and sent to the model as written, but Atoo's own code sets nothing from it, and Build step 02 does not show it. Build step 02's Findings panel says so as soon as the list is loaded, and the build says it again, once, naming each:
+
+```
+NOTE 3 input-list column(s) Atoo's code does not read: 'Desc', 'Mic', 'Stand'. The model sees them as written; nothing in the plan is set from them by code
+```
+
+If one of them was meant as a column Atoo reads, give it that header: a mic's model goes in `model` (not `Mic`), a note in `notes`.
+
 ### A `Line` row on a head amp, when your conventions say no gain
 
 If your conventions and instructions state **no** head-amp gain anywhere, a model sometimes still puts a mic's 20 dB on a row of type `Line` (a laptop, a playback feed) patched to a head amp, where it would clip the preamp. The build then gives that channel 0 dB, with a NOTE (`reply.line-gain`):

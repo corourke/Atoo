@@ -62,6 +62,7 @@ What the build chose where your conventions were silent, how it filled in the mo
 | `input-list.no-rows` | The input list has its columns and no rows yet, as a new show's does; add the inputs on step 02 before a build, which has nothing to build from an empty list. |
 | `input-list.patch-shorthand` | Patch cells in input.csv written as A, B or C plus a number are read as sockets on the desk's AES50 stage-box ports. |
 | `input-list.skipped` | Rows marked '-' in input.csv's order column are left out of this build; the finding lists them. |
+| `input-list.unread-columns` | Columns in input.csv's header that Atoo does not read (Desc, Mic, Stand, say) are carried to the model as written, and nothing is set from them by code; the finding names them. |
 | `instructed-strips.entry-invalid` | One strip in the resolved conventions' list of instructed strips cannot be built from it, for the reason the message gives, so the model builds it instead. |
 | `instructed-strips.invalid` | The list of instructed strips in the resolved conventions is not valid JSON or not the expected shape, so none is built from it and the model builds them instead. |
 | `instructed-strips.missing` | The resolved conventions predate the list of instructed strips, so strips the conventions ask for are left to the model to build; resolving again adds the list. |
