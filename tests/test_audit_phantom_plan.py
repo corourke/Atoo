@@ -91,7 +91,7 @@ def test_a_desk_set_up_as_the_plan_says_raises_nothing():
 
 def test_a_condenser_with_its_48v_off_is_a_warning_naming_the_strip_and_socket():
     [finding] = _cv019(_desk(**{"/io/in/A/1/vph": 0}))
-    assert (finding.rule_id, finding.severity) == ("CV019", Severity.WARNING)
+    assert (finding.rule_id, finding.severity) == ("CV019", Severity.INFO)
     assert finding.message == (
         'CH 1 "Kick": the plan has 48V on at AES50-A 1; the desk has it off, so a '
         "condenser patched there is silent.")
@@ -100,7 +100,7 @@ def test_a_condenser_with_its_48v_off_is_a_warning_naming_the_strip_and_socket()
 
 def test_48v_on_at_a_source_the_plan_says_must_not_have_it_is_a_warning():
     [finding] = _cv019(_desk(**{"/io/in/A/2/vph": 1}))
-    assert finding.severity == Severity.WARNING
+    assert finding.severity == Severity.INFO
     assert finding.message == (
         'CH 2 "Snare": the plan has no 48V at AES50-A 2; the desk has it on, which can '
         "damage a source that does not want it.")

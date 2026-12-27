@@ -41,11 +41,11 @@ The rules, each with the reason it is that strict and no stricter:
 from __future__ import annotations
 
 import csv
-import io
 import re
 from pathlib import Path
 
 from atoo import console_facts as facts
+from atoo import sheet_csv
 
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 _CAMEL = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_]+", re.UNICODE)
@@ -65,7 +65,7 @@ def input_list_categories(input_list_text: str | None) -> set[str]:
     if not input_list_text:
         return set()
     try:
-        rows = csv.DictReader(io.StringIO(input_list_text))
+        rows = sheet_csv.dict_reader(input_list_text)
         return {(r.get("category") or "").strip().casefold() for r in rows} - {""}
     except csv.Error:
         return set()

@@ -101,11 +101,14 @@ def test_a_stream_error_event_is_not_responding(monkeypatch):
     assert "isn't responding" in str(caught.value) and "Overloaded" in str(caught.value)
 
 
-@pytest.mark.parametrize("code", [400, 401, 429, 500])
-def test_no_error_is_retried_but_a_400_naming_an_optional_field(monkeypatch, code):
-    """The only retries are a 400 that names a field the host may not know
-    (`api`) or the reply schema itself (Claude); every other status is one
-    call. The over-limit 400 names neither, so it is one call too."""
+@pytest.mark.parametrize("code, calls_made", [(400, 1), (401, 1), (429, 1), (500, 2)])
+def test_only_a_transient_error_or_a_400_naming_an_optional_field_is_asked_again(
+        monkeypatch, code, calls_made):
+    """A 400 that names a field the host may not know (`api`) or the reply
+    schema itself (Claude) is asked again without it; a 5xx before the reply
+    begins is asked once more. Every other status is one call:
+    the over-limit 400 names no field, and a 429 that does not say when to
+    come back (no Retry-After) is a cap waiting does not clear."""
     calls = []
 
     def urlopen(req, timeout=None):
@@ -117,7 +120,7 @@ def test_no_error_is_retried_but_a_400_naming_an_optional_field(monkeypatch, cod
         calls.clear()
         with pytest.raises(AIProviderError):
             make().complete(system="s", user="u", response_schema={"type": "object"})
-        assert len(calls) == 1
+        assert len(calls) == calls_made
 
 
 TIER_CAP = ('{"type":"error","error":{"type":"rate_limit_error","message":"Your organization '
@@ -128,7 +131,7 @@ TIER_CAP = ('{"type":"error","error":{"type":"rate_limit_error","message":"Your 
 def test_an_org_spend_cap_429_with_no_retry_after_is_one_call_with_its_details(monkeypatch, name):
     """The 429 carries `error.details.error_code` and no retry-after header:
     the reason keeps the nested details word for word, and nothing waits or
-    asks again (this module has no retry-on-429 loop, before or after)."""
+    asks again: a 429 is asked again only when it says when (Retry-After)."""
     calls = []
 
     def urlopen(req, timeout=None):
@@ -136,8 +139,8 @@ def test_an_org_spend_cap_429_with_no_retry_after_is_one_call_with_its_details(m
         return _http(429, TIER_CAP)(req)
 
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen", urlopen)
-    monkeypatch.setattr("atoo.ai_provider.time.sleep",
-                        lambda s: pytest.fail("a 429 must not wait and retry"), raising=False)
+    monkeypatch.setattr("atoo.ai_provider._retry_sleep",
+                        lambda s: pytest.fail("a 429 with no Retry-After must not wait and retry"))
     with pytest.raises(AIProviderError) as caught:
         PROVIDERS[name]().complete(system="s", user="u")
     message = str(caught.value)

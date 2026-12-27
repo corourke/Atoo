@@ -1259,7 +1259,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 1",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             41
@@ -1272,7 +1272,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 3",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             43
@@ -1285,7 +1285,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 5",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             45
@@ -1298,7 +1298,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Outboard reverb send",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             25
@@ -1310,7 +1310,7 @@
   },
   "outputs": {
     "Main": {
-      "socket": {
+      "patch": {
         "group": "USB",
         "sockets": [
           47,
@@ -1320,7 +1320,7 @@
       "description": "full mix, EQ set for a recordable sound"
     },
     "Matrix": {
-      "socket": null,
+      "patch": null,
       "description": "fed from Main, EQ corrects the room"
     }
   },

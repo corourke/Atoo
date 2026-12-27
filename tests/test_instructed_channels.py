@@ -95,7 +95,7 @@ def test_sixpiece_talkback_is_built_on_ch_40_from_a_40_and_said_at_info():
     assert TALKBACK_QUOTE in tb["provenance"]["input"]
     assert "AES50-A 40" in tb["provenance"]["patch"]
     [info] = [d for d in findings if d.code == "reply.from-instructions"]
-    assert info.severity.name == "INFO"
+    assert info.severity.name == "NOTE"
     assert "instructions.md says 'Setup Talkback on Channel 40, source A 40'" in info.message
     assert "phantom off" in info.message and "type Mic" in info.message
     # Nothing else was pushed off A 40 to make room.
@@ -112,7 +112,7 @@ def test_sixpiece_verify_notes_talkback_and_nothing_stops_the_plan():
     result = verify_plan(plan, parse_input_list(SIXPIECE_CSV.read_text()),
                          console_model="wing-compact", layers=_sixpiece_layers())
     [warning] = [f for f in result.findings if f.code == "reconcile.from-instructions"]
-    assert warning.severity == "info"
+    assert warning.severity == "note"
     assert warning.message.endswith(", on AES50-A 40 as it states"), warning.message
     assert warning.message.startswith(
         "ch 40 'Talkback' is not on the input list; built because instructions.md says "
@@ -200,7 +200,7 @@ def test_a_channel_with_its_quote_and_stated_socket_is_built():
             ] == []
     # Asked for verbatim, with its socket: noted, not to check.
     assert [f.severity for f in result.findings
-            if f.code == "reconcile.from-instructions"] == ["info"]
+            if f.code == "reconcile.from-instructions"] == ["note"]
     assert "talkback.unassignable" in {f.code for f in result.warnings}
 
 
@@ -492,7 +492,7 @@ def test_a_verbatim_request_with_its_socket_is_an_info():
     plan = _build({"input": "Talk mic", "quote": "Put the talk mic on LCL 12."}, instructions)
     [(severity, message)] = _from_instructions(
         verify_plan(plan, parse_input_list(CSV), layers=_layers(instructions)))
-    assert severity == "info"
+    assert severity == "note"
     assert message == ("ch 3 'Talk mic' is not on the input list; built because "
                        "instructions.md says 'Put the talk mic on LCL 12', on LCL 12 as it states")
 

@@ -95,9 +95,19 @@
   const optionsAside = el("apply-options-aside");
   const preflightBadge = el("apply-preflight-badge");
   const preflightBtn = el("apply-preflight-btn");
+  const preflightWhen = el("apply-preflight-when");
+  // When the pre-flight last answered, shown beside its badge and on the
+  // dock's run link, so a Re-check visibly ran.
+  let preflightAt = null;
+
+  function clockTime(date) {
+    return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  }
   const preflightSummary = el("apply-preflight-summary");
   const preflightEmpty = el("apply-preflight-empty");
   const previewBtn = el("apply-preview-btn");
+  // Patch mode's own button, under the change it previews.
+  const patchRunBtn = el("patch-run-btn");
   const armCheckbox = el("apply-arm-checkbox");
   const runBtn = el("apply-run-btn");
   const disabledReason = el("apply-disabled-reason");
@@ -351,7 +361,9 @@
 
   function summaryLine(target, counts, label) {
     const parts = [];
-    [["error", "error", "errors"], ["warning", "warning", "warnings"], ["info", "note", "notes"]]
+    // Worst first, as the server ranks them; "info" has no
+    // plural.
+    SP.severities.names.map((sev) => [sev, sev, sev === "info" ? sev : sev + "s"])
       .forEach(([sev, one, many]) => {
         if (counts[sev]) parts.push(counts[sev] + " " + (counts[sev] === 1 ? one : many));
       });
@@ -370,10 +382,10 @@
   }
 
   function severityCounts(list) {
-    const counts = { error: 0, warning: 0, info: 0 };
+    const counts = Object.fromEntries(SP.severities.names.map((sev) => [sev, 0]));
     (list || []).forEach((f) => {
       const n = Array.isArray(f.members) && f.members.length ? f.members.length : 1;
-      counts[counts[f.severity] != null ? f.severity : "info"] += n;
+      counts[counts[f.severity] != null ? f.severity : "note"] += n;
     });
     return counts;
   }
@@ -387,7 +399,7 @@
   // rows; notes sharing a code share a row, so "among" is the
   // word, not "of".)
   function preflightNotesLine(target, list) {
-    const notes = (list || []).filter((f) => f.severity === "info");
+    const notes = (list || []).filter((f) => f.severity === "note");
     target.textContent = "";
     target.hidden = !notes.length;
     if (!notes.length) return;
@@ -410,7 +422,7 @@
     link.textContent = "show in Findings →";
     link.addEventListener("click", () => {
       const mine = SP.findings().filter((f) =>
-        f._producer === "apply-preflight" && f.severity === "info");
+        f._producer === "apply-preflight" && f.severity === "note");
       if (!(SP.showFindings && SP.showFindings(mine)) && SP.revealDock) SP.revealDock();
     });
     target.appendChild(link);
@@ -439,6 +451,7 @@
       // Not run is a state, neutral grey.
       preflightBadge.textContent = "Not run";
       preflightBadge.className = "state";
+      if (preflightWhen) preflightWhen.textContent = "";
       preflightSummary.hidden = true;
       preflightEmpty.hidden = false;
       preflightEmpty.textContent =
@@ -455,6 +468,7 @@
       (errors === 1 ? "" : "s") + " · " + warnings + " warning" + (warnings === 1 ? "" : "s");
     preflightBadge.className = "sev " +
       (errors ? "sev-error" : (warnings ? "sev-warning" : "sev-ok"));
+    if (preflightWhen) preflightWhen.textContent = preflightAt ? "checked at " + clockTime(preflightAt) : "";
     // Errors and warnings are on the badge; the line beside it counts the
     // notes, by the dock's folds, and shows them there.
     preflightNotesLine(preflightSummary, preflight.findings);
@@ -483,6 +497,9 @@
 
   function fetchPreflight() {
     const mine = ++preflightSeq;
+    preflightBadge.textContent = "Checking…";
+    preflightBadge.className = "state";
+    if (preflightWhen) preflightWhen.textContent = "";
     const loading = loadPreflight(mine).then(() => {
       if (preflightLoading === loading) preflightLoading = null;
     });
@@ -507,13 +524,19 @@
     // one to draw, not this one arriving late.
     if (mine !== preflightSeq) return;
     preflight = answer;
+    preflightAt = answer ? new Date() : null;
     renderSubject();
     renderPreflight();
     SP.setFindings(SP.findings().filter((f) => f._producer !== "apply-preflight"));
     if (preflight && (preflight.findings || []).length) {
+      const when = clockTime(preflightAt);
       SP.addFindings(preflight.findings.map((f) => Object.assign({}, f, {
         _producer: "apply-preflight",
-        jumps: [{ label: "Apply pre-flight", mode: "apply", target: "#apply-preflight-panel" }],
+        // Runs it again where you are; the other link goes to Apply.
+        jumps: [{ label: `Run the pre-flight again (last run ${when})`,
+                  running: "Running the pre-flight…", run: "apply-preflight" },
+                { label: "Open Apply's pre-flight", mode: "apply",
+                  target: "#apply-preflight-panel" }],
       })));
     }
   }
@@ -591,8 +614,9 @@
       : !amending
       ? "Reads every address the plan would write on " + deskWords() +
         ", and draws the desk as it will be. Writes nothing."
-      : "Reads which strips are free on " + deskWords() + ", has the model compile the " +
-        "change, and shows what would and wouldn't be written. Writes nothing.";
+      : "Preview the change, in step 1, reads which strips are free on " + deskWords() +
+        ", has the model compile the change, and shows here what would and wouldn't be " +
+        "written. Writes nothing.";
     let previewReason = "";
     if (stalePage) previewReason = "this page is out of date — reload it (see the banner at the top)";
     else if (!hasBundle) previewReason = "no show bundle open";
@@ -600,10 +624,19 @@
     else if (running) previewReason = "wait for the current run to finish";
     else if (blocker) previewReason = "no model is set up to compile a typed change (see step 1)";
     else if (noChange) previewReason = "type the change in step 1 first";
-    setLocked(el("apply-preview-reason"), previewReason);
+    // Patch mode previews from the change's own button: step 2
+    // keeps the result and loses its Preview, which read as a second step
+    // after typing.
+    previewBtn.hidden = amending;
+    patchRunBtn.disabled = previewBtn.disabled;
+    patchRunBtn.className = previewBtn.className;
+    patchRunBtn.textContent = undoOnShow ? "Preview write" : previewedNow ? "Preview again"
+      : "Preview the change";
+    setLocked(el("patch-run-reason"), amending ? previewReason.replace(" in step 1 first", " first") : "");
+    setLocked(el("apply-preview-reason"), amending ? "" : previewReason);
     // Locked, the reason is the line to read; what Preview does comes back
     // once it can be pressed.
-    previewNote.hidden = !!previewReason;
+    previewNote.hidden = amending ? undoOnShow : !!previewReason;
     // A preview that was of something else than step 1 holds now.
     staleNote.hidden = undoOnShow ||
       !(reviewedFor && reviewedFor !== stepOneKey() && previewIsWritable(run));
@@ -797,8 +830,30 @@
 
   // ---- Full build | Patch -------------------------------------------------
 
+  // After a Patch preview, the dock holds the findings of the
+  // plan as the change would leave it, and the plan's own (Build's, Apply's
+  // pre-flight's) are set aside: they are about a plan the change replaces.
+  // Leaving Patch, or Apply, brings them back.
+  const PLAN_PRODUCERS_SET_ASIDE = ["plan", "build", "run", "apply-preflight", "build-refusal"];
+  function showChangedPlanFindings(review) {
+    if (!SP.showFindingsFor) return;
+    const name = review.change && review.change.name;
+    SP.showFindingsFor("the plan with " + (name ? "the change '" + name + "'" : "this change") +
+      " (Patch preview)", PLAN_PRODUCERS_SET_ASIDE);
+  }
+
+  // Back in Patch with a preview still standing: the dock shows that state again.
+  function showStandingPatchPreview() {
+    if (applyMode === "amend" && run.kind === "patch" && run.preview && run.state !== "running" &&
+        run.review && !run.review.blocked) {
+      showChangedPlanFindings(run.review);
+    }
+  }
+
   function setApplyMode(mode) {
     applyMode = mode === "amend" ? "amend" : "full";
+    if (applyMode === "full" && SP.showPlanFindings) SP.showPlanFindings();
+    else showStandingPatchPreview();
     modeSeg.select(applyMode);
     document.querySelectorAll("[data-apply-only]").forEach((node) => {
       node.hidden = node.dataset.applyOnly !== applyMode;
@@ -887,6 +942,9 @@
     stepOneEdited();
   });
   preflightBtn.addEventListener("click", fetchPreflight);
+  document.addEventListener("atoo:run", (ev) => {
+    if (ev.detail && ev.detail.run === "apply-preflight") fetchPreflight();
+  });
 
   // ---- the run ----------------------------------------------------------
   // One runner carries every preview, write and undo. Its log, its progress
@@ -946,6 +1004,7 @@
         " is running -- the console " +
         "cannot change until it finishes."
       : "");
+    renderStop();
     const ownReview = run.kind === "patch" && run.kind === runKindNow() ? run.review : null;
     AV.renderReview(ownReview);
     AV.renderProgress(run);
@@ -1112,14 +1171,14 @@
     })));
   }
 
-  // Controls the journal holds no earlier value for: said as an info note,
+  // Controls the journal holds no earlier value for: said as a note,
   // naming the strips and controls, not as a refusal.
   function drawNoPrior(box, rows) {
     box.textContent = "";
     box.hidden = !rows.length;
     if (!rows.length) return;
     const head = node("div", "sub-head");
-    head.appendChild(node("span", "sev sev-info", "Info"));
+    head.appendChild(node("span", "sev sev-note", "Note"));
     const strips = [];
     const controls = [];
     rows.forEach((r) => {
@@ -1386,7 +1445,8 @@
     if (n.noPrior) sub.push(n.noPrior + " could not be restored (no earlier value).");
     const bad = n.didNot || payload.aborted;
     if (payload.aborted) {
-      sub.push("The desk stopped answering part way (" + (payload.abort_reason || "no reason given") + ").");
+      sub.push(payload.stopped ? "You stopped it part way."
+        : "The desk stopped answering part way (" + (payload.abort_reason || "no reason given") + ").");
     }
     if (n.didNot) sub.push(n.didNot + " did not land.");
     if (!bad) sub.push("Nothing failed to land.");
@@ -1484,7 +1544,7 @@
     full: [["", "as the plan sets it"], ["l-changes", "changes"],
            ["l-unused", "not in the plan"], ["l-selected", "shown in Detail"]],
     patch: [["", "in use"], ["l-free", "free"], ["l-new", "added by this change"],
-            ["l-edit", "edited by this change"]],
+            ["l-edit", "edited by this change"], ["l-selected", "shown in Detail"]],
   };
   const TILE_HINT = "Click a tile to see its changes in the side bar.";
   const TILE_HINT_OPEN = "Click it again, press Esc or Close to go back to Findings.";
@@ -1494,8 +1554,9 @@
     dca: "DCA", mgrp: "Mute group", in: "Input sockets", out: "Output sockets",
     fx: "FX slot", cfg: "Console" };
 
-  // The full-build drawing on screen, when it carries tiles; the tiles in
-  // page order; and what Detail shows.
+  // The drawing on screen, when it carries tiles (a full preview's, and a
+  // Patch preview's: each tile opens Detail); the tiles in page order; and
+  // what Detail shows.
   let drawn = null;
   let drawnTiles = [];
   const detail = { sel: null, addresses: false, unfolded: false };
@@ -1506,7 +1567,8 @@
     const legend = el("apply-desk-legend");
     box.textContent = "";
     legend.textContent = "";
-    drawn = drawing && drawing.mode === "full" && drawing.tiles ? drawing : null;
+    drawn = drawing && (drawing.mode === "full" || drawing.mode === "patch") && drawing.tiles
+      ? drawing : null;
     drawnTiles = [];
     if (!drawing) return;
     const patch = drawing.mode === "patch";
@@ -1539,6 +1601,7 @@
     const entries = (patch ? LEGEND.patch : LEGEND.full).slice();
     if (patch && counts.moved) entries.push(["l-moved", "moved by the insert"]);
     if (patch && counts.released) entries.push(["l-released", "returned to free"]);
+    if (patch && drawing.refused) entries.push(["l-error", "an error refuses this change here"]);
     if (patch && counts.unknown) entries.push(["l-unknown", "never answered — treated as in use"]);
     entries.forEach(([cls, words]) => {
       if (cls === "l-selected" && !drawn) return;
@@ -1548,6 +1611,11 @@
       legend.appendChild(span);
     });
     if (drawn) legend.appendChild(node("span", "desk-legend-hint", TILE_HINT));
+    // A Patch preview with no tiles -- a refused change writes nothing
+    //  -- says so, rather than leaving tiles that do nothing.
+    else if (patch && drawing.tiles_note) {
+      legend.appendChild(node("span", "desk-legend-hint", drawing.tiles_note));
+    }
     if (detail.sel && !drawnTiles.some((t) => t.key === detail.sel)) detail.sel = null;
   }
 
@@ -1568,6 +1636,8 @@
     // An unused strip that changes keeps its outline (a
     // dimmed tile hid that the initialize resets channel 14's patch).
     if (!patch && strip.changes) cls += " is-changes";
+    // A refused change's verify error names this strip.
+    if (strip.errors) cls += " has-error";
     cell.className = cls;
     cell.dataset.strip = section.kind + ":" + strip.n;
     cell.dataset.state = strip.mark || strip.state;
@@ -1592,7 +1662,8 @@
       ({ new: "added by this change", edit: "edited by this change",
          moved: "moved here by this change's insert, and rewritten whole",
          released: "returned to free" }[strip.mark] || words[strip.state] || strip.state) +
-      (strip.changes ? "; this write changes it" : "");
+      (strip.changes ? "; this write changes it" : "") +
+      (strip.errors ? "; " + strip.errors + " error(s) refuse this change -- click to see" : "");
     if (drawn && strip.key) {
       cell.dataset.key = strip.key;
       drawnTiles.push({ key: strip.key, kind: section.kind, label: strip.label || String(strip.n),
@@ -1614,7 +1685,8 @@
   const unfoldBtn = el("dock-unfold");
   // The dock's sections Detail folds, with the words the folded line uses.
   const FOLDED = [["dock-check", "dock-check-count", "To check"],
-    ["dock-advice", "dock-advice-count", "Advice"], ["dock-info", "dock-info-count", "Choices"],
+    ["dock-advice", "dock-advice-count", "Advice"], ["dock-review", "dock-review-count", "To review"],
+    ["dock-info", "dock-info-count", "Choices"],
     ["dock-details", "dock-details-count", "Build details"],
     ["dock-resolved", "dock-resolved-count", "Addressed"]];
 
@@ -1743,15 +1815,29 @@
     if (t.cell.dataset.colour) tag.dataset.colour = t.cell.dataset.colour;
     id.appendChild(tag);
     const io = t.kind === "in" || t.kind === "out";
-    const free = t.state !== "plan";
+    // A Patch preview draws the desk as it is: a strip is in use or free.
+    const patchTile = drawn && drawn.mode === "patch";
+    const free = patchTile ? t.state === "free" : t.state !== "plan";
     id.appendChild(node("span", "detail-kind", KIND_WORD[t.kind] +
       (io ? ", " + t.name : t.kind === "cfg" ? ", " + t.name : " " + t.label) +
-      (free && !io ? " · not in the plan" : "")));
+      (free && !io ? (patchTile ? " · free" : " · not in the plan") : "")));
     head.appendChild(id);
+    // A refused change writes nothing: its tiles say what it
+    // would have written, and the errors that refused it on this strip.
+    const refused = !!(drawn && drawn.refused);
+    if (refused) {
+      head.appendChild(node("p", "detail-refused",
+        "This change was refused, so nothing will be written. This is what it would have written."));
+    }
+    if (d.errors && d.errors.length) {
+      const errs = node("ul", "detail-errors");
+      d.errors.forEach((e) => errs.appendChild(node("li", null, e)));
+      head.appendChild(errs);
+    }
     const facts = node("p", "detail-facts");
     if (d.rows.length) {
       facts.appendChild(node("b", null, String(d.changes)));
-      facts.appendChild(document.createTextNode(" will change • "));
+      facts.appendChild(document.createTextNode(refused ? " would change • " : " will change • "));
       facts.appendChild(node("b", null, String(d.same)));
       facts.appendChild(document.createTextNode(" are same"));
     } else {
@@ -1793,7 +1879,9 @@
     if (changing.length) sec.appendChild(paramsTable(changing, true, io));
     else {
       sec.appendChild(node("p", "detail-nothing", "Nothing changes here." +
-        (same.length ? " Every plan setting is already on the desk." : "")));
+        (same.length ? (drawn && drawn.mode === "patch"
+          ? " Everything this change writes here is already on the desk."
+          : " Every plan setting is already on the desk.") : "")));
     }
     body.appendChild(sec);
     if (same.length) {
@@ -1936,6 +2024,13 @@
     const wrote = !status.preview && status.kind !== "undo" &&
       !!(status.result && status.result.journal_path);
     publishRunFindings(status.findings, producerOf(status));
+    // A previewed change the dock shows the plan with; a refused one leaves
+    // the plan as it is, and a written one IS the plan now: both the plan's.
+    if (status.kind === "patch" && status.preview && status.review && !status.review.blocked) {
+      showChangedPlanFindings(status.review);
+    } else if (status.kind === "patch" && SP.showPlanFindings) {
+      SP.showPlanFindings();
+    }
     await AV.refreshStack();
     if (wrote || (!status.preview && status.kind === "undo")) {
       // The write just made, at the top of History.
@@ -2036,8 +2131,44 @@
   }
 
   previewBtn.addEventListener("click", () => start(false));
+  patchRunBtn.addEventListener("click", () => start(false));
+  // Ctrl/Cmd+Enter in the change runs its preview, as the button does.
+  patchText.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !patchRunBtn.disabled) {
+      e.preventDefault();
+      start(false);
+    }
+  });
   runBtn.addEventListener("click", () => start(true));
   undoRunBtn.addEventListener("click", () => start(true, "undo"));
+
+  // Stop, while a write runs. The write loop stops before its
+  // next setting and files its journal; the run then ends as an aborted one,
+  // and its result says how many writes landed and that Undo takes them off.
+  const stopBtns = [el("apply-stop-btn"), el("undo-stop-btn")];
+  async function stopWrite() {
+    stopBtns.forEach((b) => { b.disabled = true; b.textContent = "Stopping…"; });
+    try {
+      const r = await fetch("/api/apply/stop", { method: "POST" });
+      const data = await r.json();
+      if (!r.ok) showMessage(data.error || "couldn't stop the run", true);
+      else take(data);
+    } catch (e) {
+      showMessage(String(e), true);
+    }
+    renderRun();
+  }
+  stopBtns.forEach((b) => b.addEventListener("click", stopWrite));
+  function renderStop() {
+    const writing = latest.state === "running" && !latest.preview;
+    const asked = !!latest.stop_requested;
+    stopBtns.forEach((b) => {
+      const mine = (b.id === "undo-stop-btn") === (latest.kind === "undo");
+      b.hidden = !(writing && mine);
+      b.disabled = asked;
+      b.textContent = asked ? "Stopping…" : (b.id === "undo-stop-btn" ? "Stop undoing" : "Stop writing");
+    });
+  }
 
   // History's Preview undo asks for the undo preview, which is drawn in step 2:
   // the page scrolls up to it and puts focus on the result. The links that
@@ -2052,20 +2183,25 @@
   }
   el("undo-sum-link").addEventListener("click", () => showStepTwo(false));
 
-  // ---- Keep a change in the show ---------------------
-  // A patch row's "Keep this in the show" (drawn by amend.js) previews
-  // `atoo patch --promote`: the change's text into instructions.md and
-  // the inputs it added into input.csv. It writes the show's FILES, never
-  // the console, so it is not behind the arming checkbox -- the preview is
-  // the first click, and only the panel's own button writes. The words are
-  // the command's (`promote.Promotion.summary`), sent down by the server.
+  // ---- Keep a change in the show ---------------------------------------
+  // "Keep this in the show" previews `atoo patch --promote`: the change into
+  // plan.json and each sheet it touches, file by file. It is offered on a
+  // patch row in History (drawn by amend.js), under a standing Patch preview
+  // in step 2, and in step 3 after a write; the panel moves to the button
+  // pressed. It writes the show's FILES, never the console, so it is not
+  // behind the arming checkbox -- the preview is the first click, and only
+  // the panel's own button writes. The words are the command's
+  // (`promote.Keeping.summary`), sent down by the server.
   let promoting = null;
   const promotePanel = el("promote-panel");
+  const promoteHome = promotePanel.parentNode;
+  const promoteHomeNext = promotePanel.nextSibling;
 
-  async function promoteCall(ref, confirm) {
+  async function promoteCall(target, confirm) {
     const r = await fetch("/api/patch/promote", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ref: ref, confirm: confirm }),
+      body: JSON.stringify({ ref: target.ref || null, keep_id: target.keep_id || null,
+                             confirm: confirm, expected_bundle: bundleShown() }),
     });
     const body = await r.json().catch(() => ({}));
     if (!r.ok) throw new Error(body.error || body.detail || ("HTTP " + r.status));
@@ -2079,8 +2215,12 @@
     m.classList.toggle("is-error", !!bad);
   }
 
-  async function promotePreview(ref, label) {
-    promoting = ref;
+  // `anchor`: the row the panel opens under (step 2's or step 3's); none
+  // for History, whose panel sits under its table.
+  async function promotePreview(target, label, anchor) {
+    promoting = target;
+    if (anchor) anchor.insertAdjacentElement("afterend", promotePanel);
+    else promoteHome.insertBefore(promotePanel, promoteHomeNext);
     promotePanel.hidden = false;
     el("promote-title").textContent = "Keep " + label + " in the show";
     el("promote-preview").textContent = "";
@@ -2088,11 +2228,13 @@
     promoteMessage("");
     el("promote-confirm-btn").disabled = true;
     try {
-      const body = await promoteCall(ref, false);
-      el("promote-preview").textContent = body.summary || "";
+      const body = await promoteCall(target, false);
+      // The summary's first line is the panel's title already.
+      el("promote-preview").textContent = String(body.summary || "")
+        .replace(/^Keep [^\n]* in the show:\n\n?/, "");
       (body.infos || []).forEach((i) => {
         const li = document.createElement("li");
-        li.textContent = "INFO " + i;
+        li.textContent = "NOTE " + i;
         el("promote-infos").appendChild(li);
       });
       el("promote-confirm-btn").disabled = !!body.already;
@@ -2102,11 +2244,45 @@
     }
   }
 
+  // Offered under a standing Patch preview, and after a patch is written.
+  function renderKeepRows(mine) {
+    const review = run.review;
+    const standing = mine && run.kind === "patch" && run.preview && run.state !== "running" &&
+      !!review && !!review.keep_id && !review.blocked;
+    el("keep-preview-row").hidden = !standing;
+    const result = run.result;
+    const written = mine && run.kind === "patch" && !run.preview && run.state !== "running" &&
+      !!result && !!result.journal_path && !result.aborted;
+    el("keep-written-row").hidden = !written;
+    el("keep-written-btn").dataset.ref = written
+      ? String(result.journal_path).split(/[\\/]/).pop() : "";
+    if (promoting && !promotePanel.hidden && promotePanel.parentNode !== promoteHome) {
+      const gone = (promoting.keep_id && (!standing || promoting.keep_id !== review.keep_id)) ||
+        (promoting.fromWrite && !written);
+      if (gone) {
+        promoting = null;
+        promotePanel.hidden = true;
+      }
+    }
+  }
+  el("keep-preview-btn").addEventListener("click", () => {
+    const review = run.review || {};
+    const name = (review.change && review.change.name) || "";
+    promotePreview({ keep_id: review.keep_id }, name ? "the change '" + name + "'" : "this change",
+                   el("keep-preview-row"));
+  });
+  el("keep-written-btn").addEventListener("click", () => {
+    const review = run.review || {};
+    const name = (review.change && review.change.name) || "";
+    promotePreview({ ref: el("keep-written-btn").dataset.ref, fromWrite: true },
+                   name ? "the change '" + name + "'" : "this change", el("keep-written-row"));
+  });
+
   // History's buttons are drawn with its rows, so one handler on the rows.
   el("journal-stack-rows").addEventListener("click", (event) => {
     const button = event.target.closest("button[data-promote]");
     if (button) {
-      promotePreview(button.dataset.promote, button.dataset.label);
+      promotePreview({ ref: button.dataset.promote }, button.dataset.label, null);
       return;
     }
     if (event.target.closest("[data-shown-in]")) {
@@ -2124,8 +2300,16 @@
     el("promote-confirm-btn").disabled = true;
     try {
       const body = await promoteCall(promoting, true);
-      promoteMessage("Written: " + (body.written || []).join(", ") + ". Rebuild the show to " +
-        "put " + body.label + " in plan.json.");
+      const label = String(body.label || "the change");
+      promoteMessage("Written: " + (body.written || []).join(", ") + ". " +
+        label.charAt(0).toUpperCase() + label.slice(1) +
+        " is in the show: plan.json and the sheets say it." +
+        // What it changed in plan.json, and the way back.
+        (body.plan_changes_brief ? " " + body.plan_changes_brief +
+          " Back out, in Build's step 04, puts the plan from before it back." : ""));
+      // plan.json and the sheets changed: Build's step 04 and Apply's
+      // pre-flight read them again, as after a Save.
+      if (SP.sheetsChanged) SP.sheetsChanged();
     } catch (e) {
       promoteMessage(String(e.message || e), true);
     }
@@ -2273,8 +2457,11 @@
       " read back and confirmed";
     const problems = [];
     if (result.aborted) {
-      problems.push("The desk stopped answering part way (" + (result.abort_reason || "no reason given") +
-        "): what landed is in History, and Undo takes it off again.");
+      const why = result.stopped ? "You stopped it"
+        : "The desk stopped answering (" + (result.abort_reason || "no reason given") + ")";
+      problems.push(result.landed === 0 ? why + " before anything was written: nothing reached the desk."
+        : why + " part way" + (result.landed != null ? ": " + result.landed + " write(s) landed" : "") +
+          ". What landed is in History, and Undo takes it off again.");
     }
     const mismatched = (result.flagged || []).filter((r) => r.status === "mismatch").map((r) => r.address);
     const unread = (result.flagged || []).filter((r) => r.status !== "mismatch").map((r) => r.address);
@@ -2315,6 +2502,7 @@
     const result = run.result;
     const mine = ownMode !== false && run.kind === runKindNow();
     renderWriteResult(mine ? result : null);
+    renderKeepRows(mine);
     const slot = run.preview ? el("apply-preview-slot") : el("apply-write-slot");
     if (resultPanel.parentNode !== slot) slot.appendChild(resultPanel);
     // A preview's rows are in its tiles: each tile's Detail
@@ -2424,7 +2612,10 @@
   // screen -- and its `plan_sha256`, which a confirmed apply sends -- must
   // be about the plan there now.
   SP.onModeChange((mode) => {
-    if (mode === "apply") fetchPreflight();
+    if (mode === "apply") {
+      fetchPreflight();
+      showStandingPatchPreview();
+    } else if (SP.showPlanFindings) SP.showPlanFindings();
   });
   // A build on step 04 replaced plan.json: step 04 took this pre-flight's
   // findings off the dock when the build started (they were about the old

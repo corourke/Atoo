@@ -13,7 +13,7 @@ goes in that show's instructions.md.
 -->
 
 ## Inputs
-- Patch input sockets according to the supplied input list. <!-- The list's socket column is usually what a stage box is cabled to. -->
+- Patch input sockets according to the supplied input list. <!-- The list's patch column is usually what a stage box is cabled to. -->
 - Phantom power comes from the input list's phantom column, never from here. 
 - Color coding: Drums-Red, Bass-Blue, Guitars-Pink, Keys-Cyan, Horns-Amber, Vocals-Green, Playback-Yellow.
 - Start every channel's head-amp gain at 20dB and its trim at 0dB. <!-- A safe start; gain is set properly at line check. -->

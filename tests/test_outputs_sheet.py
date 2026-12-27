@@ -69,7 +69,10 @@ def test_an_output_is_a_socket_of_an_output_group():
 
 def test_a_capture_writes_one_row_per_patched_socket(church, tmp_path):
     rows = outputs_sheet.read_rows(church.outputs_csv())
-    assert len(church.plan["direct_outputs"]) == 123 and len(rows) == 147
+    # one row per socket, and one per monitor
+    assert len(church.plan["direct_outputs"]) == 123 and len(rows) == 147 + 2
+    assert rows[-2:] == [{"output": "Monitor 1", "source": "Matrix 4", "notes": ""},
+                         {"output": "Monitor 2", "source": "Main 1", "notes": ""}]
     assert church.outputs_csv().splitlines()[0] == "output,source,notes"
     assert {"output": "AUX 3", "source": "SEND 19", "notes": ""} in rows
     assert {"output": "AES50-A 33", "source": "LCL 1", "notes": ""} in rows
@@ -82,7 +85,7 @@ def test_a_capture_writes_one_row_per_patched_socket(church, tmp_path):
     plan = json.loads((show / "plan.json").read_text())
     assert plan["meta"]["outputs_sheet"]["sha256"]
     assert ("outputs.csv  147 output sockets: 123 fed straight from a source, 24 by a bus, "
-            "a Main or a Matrix" in capture.summary_lines(church))
+            "a Main or a Matrix; what monitors 1 and 2 listen to" in capture.summary_lines(church))
 
 
 def test_the_sheet_laid_back_on_its_own_plan_changes_nothing(church):
@@ -238,7 +241,7 @@ def test_every_input_in_channel_order_one_socket_each():
             for e in plan["direct_outputs"]] == [(1, "LCL", 5), (2, "LCL", 6), (3, "A", 3),
                                                  (4, "USB", 1)]
     [said] = findings
-    assert said.code == "inferred.output-run" and said.severity.value == "info"
+    assert said.code == "inferred.output-run" and said.severity.value == "note"
     assert said.message.startswith(
         "AES50-B 1-4 (4 socket(s)) fed every input socket the channels are patched from, in "
         "channel order, as 'Every input to AES50-B in order, for the monitor desk.' asks: "

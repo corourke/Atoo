@@ -185,7 +185,7 @@ def test_the_socket_check_covers_a_new_output_the_amend_writes():
     rebuilt["outputs"] = dict(rebuilt.get("outputs") or {})
     rebuilt["outputs"]["Delays"] = {
         "kind": "matrix", "index": 7, "label": "Delays",
-        "sockets": [{"group": "AUX", "sockets": [3]}]}
+        "patches": [{"group": "AUX", "sockets": [3]}]}
     amendment = plan_amendment(applied_plan(), rebuilt,
                                strip_occupancy(occupancy_state(), applied_plan()))
     lines = [m["line"] for m in written_sockets_missing(amendment, "wing-compact")]
@@ -223,7 +223,7 @@ def test_a_compact_built_amend_on_a_rack_proceeds_with_the_info(tmp_path, desks,
     assert code == 0, captured
     assert tuple(desk.state[f"/ch/{n}/name"][0] for n in (21, 22, 23)) == (
         "Trumpet", "Trombone", "T.Sax")
-    assert ("INFO: This plan is for a WING Compact, but 198.51.100.6 is a WING Rack (19\", 4U). "
+    assert ("NOTE: This plan is for a WING Compact, but 198.51.100.6 is a WING Rack (19\", 4U). "
             "Every "
             "socket the plan patches exists on this desk, so it is applied as it stands, "
             "with the pre-flight verify re-run against wing-rack") in captured.err
@@ -231,7 +231,7 @@ def test_a_compact_built_amend_on_a_rack_proceeds_with_the_info(tmp_path, desks,
 
     journal = amend_journal(show)
     assert journal["model_check"]["outcome"] == "cross-model"
-    assert journal["model_check"]["severity"] == "info"
+    assert journal["model_check"]["severity"] == "note"
     assert journal["desk"]["model_token"] == "wing-rack"
     # And the stack carries it: the entry is the journal.
     entry = sorted((show / "journals").glob("*-amend-*.json"))[-1]
@@ -314,7 +314,7 @@ def test_an_amend_in_a_show_with_an_input_list_is_held_to_the_whole_list(tmp_pat
     every row of the show's input list, as a full build is -- and the
     `reconcile.not-checked` warning goes."""
     show = bundle(tmp_path, amended_plan())
-    lines = ["socket,name,category,type,model,phantom,notes"]
+    lines = ["patch,name,category,type,model,phantom,notes"]
     for ch in amended_plan()["channels"]:
         source = ch["source"]
         lines.append(f",{source['input']},drums,{source['type']},{source['model']},"
@@ -325,7 +325,7 @@ def test_an_amend_in_a_show_with_an_input_list_is_held_to_the_whole_list(tmp_pat
     captured = capsys.readouterr()
     assert code == 0, captured
     assert "reconcile.not-checked" not in captured.out
-    assert "INFO input.csv: 22 row(s), checked against the amended plan" in captured.out
+    assert "NOTE input.csv: 22 row(s), checked against the amended plan" in captured.out
 
 
 # --------------------------------------------------------------------------

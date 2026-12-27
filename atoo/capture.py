@@ -44,12 +44,12 @@ Watch report every fader move during a service as a contradiction.
 
 from __future__ import annotations
 
-import csv
-import io
+import errno
+import os
 import re
 from dataclasses import dataclass, field
 
-from atoo import console_facts, fx_engines, outputs_sheet, user_sheet
+from atoo import console_facts, fx_engines, outputs_sheet, sheets, user_sheet
 from atoo.audit import (
     ConsoleState,
     bus_indices,
@@ -65,16 +65,13 @@ from atoo.audit import (
     position_label,
     strip_bases,
 )
-from atoo.input_list import format_socket
+from atoo.input_list import ALL_COLUMNS, format_socket
 
-#: The input list's columns as a capture writes them: the existing format
-#: (`input_list.CANONICAL_COLUMNS`, less `order` and `preset`, which a
-#: desk does not state) plus the sheet's three new optional columns.
-INPUT_COLUMNS = ("channel", "patch", "name", "category", "type", "model", "phantom",
-                 "dca", "mute_group", "notes")
-#: `busses.csv`, in the spec's order (section 1).
-BUS_COLUMNS = ("bus", "name", "role", "width", "sources", "tap", "outputs", "fx", "preset",
-               "dca", "mute_group", "label", "notes")
+#: The input list's columns as a capture writes them: the one definition
+#: (`input_list.ALL_COLUMNS`), in its order, less `order` (the band's own
+#: numbering), `preset` (a name in Atoo's library) and `stagebox` (the
+#: engineer's own label on the box), which a desk does not state.
+INPUT_COLUMNS = tuple(c for c in ALL_COLUMNS if c not in ("order", "preset", "stagebox"))
 
 #: Sources a capture types `Line`: a Dante or SoundGrid module, USB, a card,
 #: the USB-stick player and AES/EBU carry line or digital signals, never a
@@ -109,7 +106,7 @@ class Capture:
         return _csv(INPUT_COLUMNS, self.input_rows)
 
     def busses_csv(self) -> str:
-        return _csv(BUS_COLUMNS, self.bus_rows)
+        return _csv(sheets.BUS_COLUMNS, self.bus_rows)
 
     def outputs_csv(self) -> str:
         return outputs_sheet.csv_text(outputs_sheet.rows_from_plan(self.plan))
@@ -119,12 +116,11 @@ class Capture:
 
 
 def _csv(columns: tuple[str, ...], rows: list[dict[str, str]]) -> str:
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=columns, lineterminator="\n")
-    writer.writeheader()
-    for row in rows:
-        writer.writerow({column: row.get(column, "") for column in columns})
-    return out.getvalue()
+    # The one writer every sheet uses (`sheet_csv.write`): a desk name that
+    # a spreadsheet would run as a formula is written as text.
+    from atoo import sheet_csv
+
+    return sheet_csv.write(columns, rows)
 
 
 def _user_sources(state: ConsoleState) -> list[dict]:
@@ -202,6 +198,15 @@ class _Desk:
         # for it: left out, and said. Kept, its
         # captured show's own preview was refused.
         self.missing_outputs: list[tuple[str, int]] = []
+        # What the desk says is on each AES50 port (`/$stat/A/dev`), and the
+        # size of each box this project knows: a socket past the end of the
+        # box is silent, though the desk lists all 48 and keeps a patch for
+        # it. Left out, and said, as a socket the model lacks is (an S16's A 41-48 kept, the preview was refused).
+        self.aes50_devices = aes50_devices(state)
+        from atoo.apply import box_limits
+
+        self.boxes = box_limits(self.aes50_devices)
+        self.box_outputs: list[tuple[str, int]] = []
         for group, socket in output_sockets(state):
             raw = state.output_source(group, socket)
             if raw is None:
@@ -209,6 +214,9 @@ class _Desk:
             if console_model in console_facts.CONSOLE_MODELS \
                     and socket > console_facts.output_socket_limit(group, console_model):
                 self.missing_outputs.append((group, socket))
+                continue
+            if group in self.boxes and socket > self.boxes[group][2]:
+                self.box_outputs.append((group, socket))
                 continue
             kind, slot = raw
             if kind in ("BUS", "MAIN", "MTX"):
@@ -318,6 +326,8 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
                 socket_colours[format_socket(group, n)] = found
     notes: list[str] = []
     no_name: list[str] = []
+    #: A channel's inserted effects: `(name, "GEQ (FX9)")`.
+    channel_fx: list[tuple[str, str]] = []
     categorised: dict[str, list[str]] = {}
     typed_line: list[str] = []
     skipped: list[str] = []
@@ -357,6 +367,12 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
         # A WING pairs an odd socket with the next one; a strip on an even
         # socket hears that socket alone, whatever its mode says.
         sockets = input_pair_sockets(state, group, socket)
+        if group in desk.boxes and max(sockets) > desk.boxes[group][1]:
+            device, inputs, _outputs = desk.boxes[group]
+            skipped.append(f"{label} takes {format_socket(group, max(sockets))}, which the "
+                           f"{device} on AES50-{group} does not have (it has {inputs} inputs), "
+                           "so it hears nothing")
+            continue
         stereo = len(sockets) == 2
         socket_names = [(state.text(f"/io/in/{group}/{n}/name") or "").strip() for n in sockets]
 
@@ -397,8 +413,12 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
         fx = desk.inserts(base)
         fx_note = ""
         if fx:
-            fx_note = "Inserts: " + "; ".join(f"{model} (FX{slot}, {point})"
-                                              for point, slot, model in fx)
+            # No input.csv column holds them (a channel's effects belong to its
+            # preset): the row's notes say them, and how to keep them.
+            fx_note = ("Inserts: " + "; ".join(f"{model} (FX{slot}, {point})"
+                                               for point, slot, model in fx)
+                       + ". A preset that carries them keeps them.")
+            channel_fx.append((name, ", ".join(f"{model} (FX{slot})" for _p, slot, model in fx)))
         channel_cell = str(number) if bank == "ch" else f"Aux {number}"
         for row_name, n in zip(row_pair, sockets):
             input_rows.append({
@@ -676,6 +696,28 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
                 outputs[key].setdefault("matrix_sends", []).append(
                     {"matrix": matrix, "mode": tap(None, desk.flag(f"{leaf}/pre")), "level_db": None})
 
+    # -- the monitor sources ------------------------
+    # The desk's two monitor outputs (`/cfg/mon/{1,2}/src`: the phones, then
+    # the monitor speakers) each listen to a Main, Matrix, Bus or Aux. Recorded
+    # as the plan's `monitors`, in the desk's own value, whatever the plan has:
+    # outputs.csv writes each as a row (`Monitor 1,Matrix 4`), verify says a
+    # Matrix the phones listen to needs no socket, and Apply puts each monitor
+    # back on its source.
+    names = {("MAIN", m): key for m, key in main_key.items() if key in outputs}
+    names.update({("MTX", x): key for x, key in mtx_key.items() if key in outputs})
+    names.update({("BUS", b): key for b, key in bus_key.items() if key in busses})
+    monitors: dict[str, str] = {}
+    for monitor, address in enumerate(console_facts.MONITOR_SOURCES, start=1):
+        value = (state.text(address) or "").strip()
+        if console_facts.monitor_source_problem(value) is not None:
+            continue
+        monitors[str(monitor)] = value
+        found = console_facts.MONITOR_SOURCE_RE.match(value)
+        key = names.get((found.group(1), int(found.group(2)))) if found else None
+        notes.append(f"Monitor {monitor} ({console_facts.MONITOR_WORDS[monitor]}) listens to "
+                     f"{console_facts.monitor_source_words(value)}"
+                     + (f" {key!r}" if key else "") + ": an outputs.csv row.")
+
     # -- the DCAs and mute groups the sheets name -------------------------------
     used_dcas = {d for c in channels for d in c["dca"]} | {d for b in busses.values() for d in b["dca"]}
     used_mgrps = ({g for c in channels for g in c["mute_group"]}
@@ -699,6 +741,14 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
     if typed_line:
         notes.append(f"type 'Line' for a source on a module, USB, a card, the player or "
                      f"AES/EBU, 'Mic' for every other: Line on {_names(typed_line)}.")
+    if channel_fx:
+        notes.append(f"{len(channel_fx)} channel(s) insert effects, which no input.csv column "
+                     f"holds: " + "; ".join(f"{n}: {fx}" for n, fx in channel_fx)
+                     + ". Each is in its row's notes and in plan.json, where Save, Patch and "
+                       "Keep leave it and Apply writes it back; Rebuild Plan replaces it with "
+                       "what the channel's preset says. To keep one through a rebuild, save a "
+                       "preset on the desk that carries it and name that preset in the row's "
+                       "preset column.")
     if roles_fx:
         # One line for them all: each says the same thing.
         notes.append(f"role 'fx' for {_names(roles_fx)}: "
@@ -775,6 +825,12 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
         notes.append(f"Left out of the sheets and the plan: {_socket_runs(desk.missing_outputs)}, "
                      f"which the desk lists a patch for but the {label} does not have as "
                      f"output sockets, so nothing can come out of them.")
+    for port, (device, _inputs, outputs_) in sorted(desk.boxes.items()):
+        past = [s for s in desk.box_outputs if s[0] == port]
+        if past:
+            notes.append(f"Left out of the sheets and the plan: {_socket_runs(past)}, which the "
+                         f"desk lists a patch for but the {device} on AES50-{port} does not "
+                         f"have (it has {outputs_} outputs), so nothing can come out of them.")
 
     # A name two objects share on the desk is keyed apart in the plan
     # ("Drums (Bus 5)"), and the desk's own name is kept beside it, which
@@ -797,10 +853,23 @@ def capture_desk(state: ConsoleState, *, console_model: str | None, made_from: s
             for group, socket in sorted(desk.direct_outputs,
                                         key=lambda s: outputs_sheet.socket_order(*s))],
         **({"user_sources": user_sources} if user_sources else {}),
+        **({"monitors": monitors} if monitors else {}),
         "notes": [{"text": text, "source": "capture"} for text in notes],
         "meta": {"made_from": made_from, "captured": captured,
                  "console_model": console_model, "snapshot": snapshot},
     }
+    # What the desk said is on each AES50 port, so verify can name a socket
+    # past the end of a box without a desk.
+    if desk.aes50_devices:
+        plan["meta"]["aes50_devices"] = desk.aes50_devices
+    # And what it said is in each expansion bay (`/cards/$type`,
+    # `/$syscfg/opt_mod`), so verify checks a CRD or MOD patch against the
+    # reading rather than calling the bay unknown.
+    fitted = {group: state.values[address].strip()
+              for group, address in console_facts.EXPANSION_BAY_ADDRESSES.items()
+              if isinstance(state.values.get(address), str)}
+    if fitted:
+        plan["meta"]["fitted_bays"] = fitted
     for entry in plan["direct_outputs"]:
         note_socket_colour(entry["source"]["group"], entry["source"]["index"])
     for entry in user_sources:
@@ -831,7 +900,7 @@ def state_from_snap(ae_data: dict, console_model: str | None) -> ConsoleState:
 #: socket the address space has, since nothing says in advance where a show
 #: put things. One read, once, so the cost (about 750 node-dump requests on
 #: a full-size WING) is paid by `capture` and never by a Watch pass.
-LIVE_READ = dict(channels=40, aux=8, buses=16, mains=4, matrices=8, dcas=16, mute_groups=8)
+LIVE_READ = dict(console_facts.READ_COUNTS)
 
 
 def live_read_kwargs(console_model: str | None) -> dict:
@@ -855,6 +924,18 @@ def live_read_kwargs(console_model: str | None) -> dict:
 def _plan_strip_entries(plan: dict) -> list[dict]:
     return ([c for c in plan.get("channels") or []] + list((plan.get("busses") or {}).values())
             + list((plan.get("outputs") or {}).values()))
+
+
+def aes50_devices(state: ConsoleState) -> dict[str, str]:
+    """What the reading says is on each AES50 port, `{"A": "S16", "B": ""}`:
+    an empty string is an empty port. A port the reading holds no answer
+    for is left out, never taken as empty."""
+    found = {}
+    for port in console_facts.AES50_PORTS:
+        value = state.values.get(console_facts.aes50_device_address(port))
+        if isinstance(value, str):
+            found[port] = value.strip()
+    return found
 
 
 def capture_extra_addresses() -> list[tuple[str, str]]:
@@ -901,6 +982,13 @@ def capture_extra_addresses() -> list[tuple[str, str]]:
         wanted += [(f"{base}/user/grp", "s"), (f"{base}/user/in", "i"), (f"{base}/name", "s")]
         if console_facts.user_slot_kind(slot) == console_facts.USER_SIGNAL:
             wanted += [(f"{base}/user/tap", "s"), (f"{base}/user/lr", "s")]
+    # What each monitor output listens to: a Main or Matrix used
+    # as the phones source needs no socket.
+    wanted += [(address, "s") for address in console_facts.MONITOR_SOURCES]
+    # What is on each AES50 port, so a socket past the end of a stage box is
+    # left out.
+    wanted += [(console_facts.aes50_device_address(port), "s")
+               for port in console_facts.AES50_PORTS]
     return wanted
 
 
@@ -972,45 +1060,71 @@ def free_directory(parent, name: str):
 def write_bundle(capture: Capture, directory, *, evidence_name: str, evidence: bytes) -> list:
     """Write the bundle into `directory`, which must not exist yet, and
     return the paths written. `evidence` is the snapshot's bytes (or a live
-    reading's JSON), saved as `captures/<evidence_name>`."""
+    reading's JSON), saved as `captures/<evidence_name>`.
+
+    All or nothing: the files are written into a hidden folder
+    beside `directory` and it is renamed to `directory` once every file is
+    there. A failure part way (a full disk, a permission, a plan that cannot
+    be written) removes that folder and raises, so no half bundle is left for
+    the next capture to step past to `name-2`."""
     import json
+    import shutil
+    import tempfile
     from pathlib import Path
 
-    from atoo import bundle
+    from atoo import bundle, conventions_ref, plan_freshness
+    from atoo import save as save_module
 
     directory = Path(directory)
-    directory.mkdir(parents=True)
-    written = []
+    if directory.exists():
+        raise FileExistsError(errno.EEXIST, "a capture writes a new folder only", str(directory))
+    directory.parent.mkdir(parents=True, exist_ok=True)
+    staging = Path(tempfile.mkdtemp(prefix=f".{directory.name}.", suffix=".partial",
+                                    dir=str(directory.parent)))
+    names = []
 
-    def put(path: Path, text: str | bytes) -> None:
+    def put(name: str, text: str | bytes) -> None:
+        path = staging / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        if isinstance(text, bytes):
-            path.write_bytes(text)
-        else:
-            path.write_text(text, encoding="utf-8")
-        written.append(path)
+        path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+        names.append(name)
 
-    put(directory / bundle.INPUT_LIST, capture.input_csv())
-    put(directory / bundle.BUSSES, capture.busses_csv())
-    if outputs_sheet.output_sources(capture.plan):
-        put(directory / bundle.OUTPUTS, capture.outputs_csv())
-    if capture.plan.get("user_sources"):
-        put(directory / bundle.USER, capture.user_csv())
-    # The two sheets' fingerprints, so the plan reads Stale once either is
-    # edited outside step 04 (`plan_freshness`), as a built plan's input list.
-    from atoo import plan_freshness
-    meta = capture.plan.setdefault("meta", {})
-    meta["input_list"] = plan_freshness.input_list_record(directory / bundle.INPUT_LIST, directory)
-    meta["bus_sheet"] = plan_freshness.input_list_record(directory / bundle.BUSSES, directory)
-    if (directory / bundle.OUTPUTS).is_file():
-        meta["outputs_sheet"] = plan_freshness.input_list_record(directory / bundle.OUTPUTS,
-                                                                 directory)
-    if (directory / bundle.USER).is_file():
-        meta["user_sheet"] = plan_freshness.input_list_record(directory / bundle.USER, directory)
-    put(directory / bundle.PLAN, json.dumps(capture.plan, indent=2, ensure_ascii=False) + "\n")
-    put(directory / bundle.WATCH_CONDITIONS, EMPTY_WATCH)
-    put(directory / bundle.CAPTURES / evidence_name, evidence)
-    return written
+    def record(name: str) -> dict:
+        # The sheet's record names it where it will be, read where it is now:
+        # its fingerprint, and for the input list its text (`save`).
+        found = plan_freshness.input_list_record(directory / name, directory)
+        found["sha256"] = conventions_ref.file_sha256(staging / name)
+        if name == bundle.INPUT_LIST:
+            found["text"] = save_module.raw_text(staging / name)
+        return found
+
+    try:
+        put(bundle.INPUT_LIST, capture.input_csv())
+        put(bundle.BUSSES, capture.busses_csv())
+        if outputs_sheet.output_sources(capture.plan):
+            put(bundle.OUTPUTS, capture.outputs_csv())
+        if capture.plan.get("user_sources"):
+            put(bundle.USER, capture.user_csv())
+        # The two sheets' fingerprints, so the plan reads Stale once either is
+        # edited outside step 04 (`plan_freshness`), as a built plan's input list.
+        meta = capture.plan.setdefault("meta", {})
+        meta["input_list"] = record(bundle.INPUT_LIST)
+        meta["bus_sheet"] = record(bundle.BUSSES)
+        if bundle.OUTPUTS in names:
+            meta["outputs_sheet"] = record(bundle.OUTPUTS)
+        if bundle.USER in names:
+            meta["user_sheet"] = record(bundle.USER)
+        put(bundle.PLAN, json.dumps(capture.plan, indent=2, ensure_ascii=False) + "\n")
+        put(bundle.WATCH_CONDITIONS, EMPTY_WATCH)
+        put(f"{bundle.CAPTURES}/{evidence_name}", evidence)
+        os.chmod(staging, 0o777 & ~bundle.UMASK)
+        # Fails if `directory` appeared meanwhile: rename does not replace a
+        # folder that holds anything, and an empty one is taken as free.
+        os.rename(staging, directory)
+    except BaseException:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+    return [directory / name for name in names]
 
 
 @dataclass
@@ -1129,14 +1243,17 @@ def read_effect_parameters(console, state: ConsoleState, progress=None) -> tuple
 
 def _outputs_summary(plan: dict) -> str:
     """`outputs.csv  147 output sockets: 123 fed straight from a source, 24 by
-    a bus, a Main or a Matrix`."""
+    a bus, a Main or a Matrix; what monitors 1 and 2 listen to`."""
     from atoo import bundle
 
     sources = outputs_sheet.output_sources(plan)
     objects = sum(1 for group, _n in sources.values() if group in ("BUS", "MAIN", "MTX"))
+    heard = sorted(plan.get("monitors") or {})
     return (f"{bundle.OUTPUTS:<12} {len(sources)} output sockets: "
             f"{len(sources) - objects} fed straight from a source, "
-            f"{objects} by a bus, a Main or a Matrix")
+            f"{objects} by a bus, a Main or a Matrix"
+            + (f"; what monitor{'s' if len(heard) > 1 else ''} {' and '.join(heard)} "
+               f"listen{'' if len(heard) > 1 else 's'} to" if heard else ""))
 
 
 def _user_summary(plan: dict) -> str:

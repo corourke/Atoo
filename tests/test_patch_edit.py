@@ -374,5 +374,7 @@ def test_a_repatch_is_announced_before_anything_else(tmp_path, desk, model, caps
     show = _bundle(tmp_path)
     assert _patch(show) == 0, capsys.readouterr()
     out = capsys.readouterr().out
-    assert "!! 1 PATCH CHANGE(S) ON SOMETHING ALREADY RUNNING" in out
-    assert "!!   MOVES AUDIO LIVE -- channel 'BassDI' on ch:7" in out
+    # said in the summary at the top, once, before the details
+    assert "channel 'BassDI': patch A 6 -> A 30" in out
+    warning = out.index("!! It moves audio on channel 'BassDI', already running")
+    assert warning < out.index("\nDetails:")

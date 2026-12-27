@@ -113,7 +113,7 @@ def test_the_page_draws_the_row_and_drops_it(home, demo_copy, monkeypatch):
                 page.click("#start-btn")
                 page.wait_for_selector("#alert-body tr:has-text('CV019')", timeout=30000)
                 row = page.locator("#alert-body tr", has_text="CV019").first
-                assert "WARNING" in row.inner_text().upper()
+                assert "INFO" in row.inner_text().upper()
                 assert 'CH 1 "Kick": the plan has 48V on at AES50-A 1' in row.inner_text()
                 # No C001 for it: the socket is patched.
                 assert "C001" not in page.locator("#alert-body").inner_text()

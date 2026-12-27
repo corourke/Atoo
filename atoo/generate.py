@@ -50,6 +50,7 @@ code's, each announced at INFO. The plan a caller gets is today's plan.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import re
@@ -59,7 +60,6 @@ from pathlib import Path
 from atoo.ai_provider import AIProvider, Prompt
 from atoo.allocate import allocate_console_indices
 from atoo.json_repair import extract_json_object as _extract_json_object, loads_with_repair
-from atoo import plan_compat
 from atoo.schema_check import validate as validate_schema
 
 from atoo import console_facts as facts
@@ -399,19 +399,21 @@ def generator_user(conventions: str, input_csv: str, *, conventions_name: str, i
 
 
 def _plan_for_prompt(plan: dict) -> dict:
-    """`plan`, with `meta.build_log` left out -- the one field of the plan
-    that must never reach a model. It is the model's OWN earlier thinking-summary lines, kept
-    for a human reviewing a batch of builds later; feeding them back
-    would prime a later call with the wording of an earlier one's
-    reasoning, which is not what a fresh critic or watchlist pass is for.
-    A shallow copy of `plan` and of `meta` -- neither is mutated -- is
-    enough, since `build_log` is the only key removed."""
-    if not isinstance(plan.get("meta"), dict) or "build_log" not in plan["meta"]:
-        return plan
+    """`plan` as a critic or watchlist pass reads it: every console section,
+    and of `meta` only `console_model`.
+
+    `meta` is the build's record of itself, and none of it is the show: it
+    holds the paths of the conventions, the input list and the snapshot
+    under the user's home, which a provider has no reason to receive, and
+    `build_log`, the model's OWN earlier thinking-summary lines, which must
+    never be fed back (it would prime a fresh pass with an earlier one's
+    wording). Which WING the plan is for is the one part of it a review
+    needs. A shallow copy; `plan` is not mutated."""
     out = dict(plan)
-    meta = dict(plan["meta"])
-    del meta["build_log"]
-    out["meta"] = meta
+    meta = plan.get("meta") if isinstance(plan.get("meta"), dict) else {}
+    out.pop("meta", None)
+    if meta.get("console_model"):
+        out["meta"] = {"console_model": meta["console_model"]}
     return out
 
 
@@ -506,7 +508,7 @@ Review it. Emit the findings JSON and nothing else.""")
 #
 # Never blocks an apply on its own: a critic is a model, and the whole
 # point is that only deterministic code gates the console. These are for
-# the human reading the plan.
+# the human reading the plan, at INFO, grouped as Advice.
 #
 # The canonical `Diagnostic`, not a fifth private shape. The
 # critic's `kind` (omission | intent | invention | contradiction) becomes
@@ -574,14 +576,15 @@ def _tag_model_notes(plan: dict) -> None:
     but a model decoding unconstrained (--no-constrain, or a provider with
     no portable way to constrain it) is not guaranteed to comply, the same
     tolerance `notes` already needed for being a bare string
-    instead of an array at all. An entry already in the tagged shape is
-    left alone; this only upgrades a plain string.
+    instead of an array at all. A plain string is upgraded; an entry in the
+    tagged shape has its `source` set to "model" whatever it says: every note in a reply is the model's, and one claiming to be a
+    capture's or a repair's would read as a fact about the desk.
 
     Called after `_coerce_string_array_fields` (which only fixes `notes`
     itself not being a list) and before schema validation, which is where
     the object shape becomes mandatory."""
     plan["notes"] = [
-        n if isinstance(n, dict) else {"text": str(n), "source": "model"}
+        {**n, "source": "model"} if isinstance(n, dict) else {"text": str(n), "source": "model"}
         for n in plan.get("notes") or []
     ]
 
@@ -745,12 +748,6 @@ def plan_from_reply(raw: str, *, input_csv: str, console_model: str | None = Non
         raise GenerationError(str(exc), partial_text=json.dumps(plan, indent=2),
                               reply=raw) from exc
 
-    # An output's and a bus destination's `socket`/`sockets`
-    # are `patch`/`patches` now, and the schema asks for the new names. A
-    # model that reached for the old ones (an unconstrained provider, a
-    # prompt it half-remembers) meant the same thing -- so the plan is
-    # written with the new names either way, never refused for it.
-    plan = plan_compat.normalise_plan(plan)
     repairs.extend(_coerce_string_array_fields(plan))
     _tag_model_notes(plan)
     # The same courtesy for the generator's `inferred` markers: an entry
@@ -1066,7 +1063,14 @@ def critique_plan(
 
     if not out:
         print("critic pass ran and found nothing.", file=sys.stderr)
-    return out
+    # The build's level for a critic finding is INFO (the maintainer):
+    # an opinion about the plan, something to check that might need to go
+    # back into it, never a reading of the desk. The model's own grade stays
+    # in `parse_critic_findings`, where the scoring harnesses read it. A
+    # quoted line the plan still does not carry out is raised back to
+    # WARNING by the build (`cli._omissions_after`): that one is known
+    # to be missing.
+    return [dataclasses.replace(f, severity=diagnostics.Severity.INFO) for f in out]
 
 
 def _critic_claim(claim: object) -> str:
@@ -1089,6 +1093,11 @@ def parse_critic_findings(raw: str, *,
     the severity coercion, and cannot drift from it. `critique_plan`
     swallows every failure and returns `[]`; this raises, which is what
     lets a caller tell "ran and found nothing" from "never ran".
+
+    Each finding carries the model's own grade, WARNING or INFO, which is
+    what a scoring harness asks of it (`critic_expectations`'s
+    `severity_at_least`). A build reports every one at INFO
+    (`critique_plan`).
 
     `layers` is the conventions text the plan was built from. When given,
     a `conventions` finding's `quotes` are checked against it
@@ -1246,7 +1255,7 @@ def draft_watch_conditions(
               "watch.json is kept as it was", file=sys.stderr)
         return None
     for note in notes:
-        print(f"INFO watch-conditions draft: {note}", file=sys.stderr)
+        print(f"NOTE watch-conditions draft: {note}", file=sys.stderr)
     if not conditions and document["watch_conditions"]:
         # Every condition refused: that is "no usable draft" (None), not
         # "ran and proposed nothing" ([]).

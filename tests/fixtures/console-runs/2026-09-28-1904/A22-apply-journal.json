@@ -16163,7 +16163,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON1",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 1
@@ -16186,7 +16186,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON2",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 2
@@ -16209,7 +16209,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON3",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 3
@@ -16232,7 +16232,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON4",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 4
@@ -16255,7 +16255,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON5",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 5,
@@ -16279,7 +16279,7 @@
           "destination": {
             "type": "dedicated_output",
             "label": "MON6",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 7,
@@ -16447,7 +16447,7 @@
       "outputs": {
         "Main": {
           "kind": "main",
-          "socket": null,
+          "patch": null,
           "description": "Full band mix; feeds Matrix 1 for room/recording EQ. Not directly patched to a physical output socket.",
           "provenance": "Conventions: 'Main should be the full mix. Send to Matrix 1.' No direct physical output stated for Main itself.",
           "index": 1
@@ -16458,7 +16458,7 @@
             "type": "main",
             "index": 1
           },
-          "socket": {
+          "patch": {
             "group": "LCL",
             "sockets": [
               7,

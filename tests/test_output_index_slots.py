@@ -140,3 +140,34 @@ def test_verify_reports_rather_than_raises_on_a_malformed_output_patch(patch):
 ])
 def test_verify_never_raises_on_a_malformed_output_entry(outputs):
     verify_plan(_outputs_plan(outputs))
+
+
+# --------------------------------------------------------------------------
+# Two busses, DCAs or mute groups at one number
+# --------------------------------------------------------------------------
+
+def _bus(index: int) -> dict:
+    return {"index": index, "type": "aux", "stereo": False}
+
+
+@pytest.mark.parametrize("key, code, label", [
+    ("busses", "bus.index-duplicated", "bus 2"),
+    ("dcas", "group.index-duplicated", "DCA 2"),
+    ("mute_groups", "group.index-duplicated", "mute group 2"),
+])
+def test_two_objects_at_one_console_number_are_an_error(key, code, label):
+    plan = _outputs_plan({})
+    entry = _bus if key == "busses" else (lambda i: {"index": i})
+    plan[key] = {"Wedge Vox": entry(2), "Wedge Drums": entry(2), "Other": entry(3)}
+    dup = [f for f in verify_plan(plan).findings if f.code == code]
+    assert len(dup) == 1 and dup[0].severity == Severity.ERROR
+    assert "'Wedge Vox'" in dup[0].message and "'Wedge Drums'" in dup[0].message
+    assert label in dup[0].message and "Other" not in dup[0].message
+    assert not verify_plan(plan).ok
+
+
+def test_distinct_numbers_are_not_flagged():
+    plan = _outputs_plan({})
+    plan["busses"] = {"A": _bus(1), "B": _bus(2)}
+    plan["dcas"] = {"Drums": {"index": 1}, "Vox": {"index": 2}}
+    assert not {"bus.index-duplicated", "group.index-duplicated"} & _codes(plan)

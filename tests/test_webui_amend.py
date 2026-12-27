@@ -700,7 +700,7 @@ def test_a_cross_model_preview_carries_apply_s_info_to_the_dock_and_arms(
     assert review["preflight"]["refusal"] is None
     assert review["preflight"]["model_check"]["outcome"] == "cross-model"
     infos = [f for f in status["findings"] if f["code"] == "apply.cross-model"]
-    assert len(infos) == 1 and infos[0]["severity"] == "info"
+    assert len(infos) == 1 and infos[0]["severity"] == "note"
     assert "is a WING Rack" in infos[0]["message"]
 
     r = _write(client)

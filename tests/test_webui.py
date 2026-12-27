@@ -113,7 +113,7 @@ def test_demo_watch_end_to_end(client):
         # nothing above info: the Demo's conventions start every channel
         # fader at the floor, which L002 notes at INFO, strip by strip.
         clean = baseline["all_findings"]
-        assert {f["rule_id"] for f in clean if f["severity"] != "info"} == set()
+        assert {f["rule_id"] for f in clean if f["severity"] not in ("info", "note")} == set()
 
         # From here the demo is randomized (see test_demo_provider_never_
         # duplicates_or_grows_unbounded for the deterministic version of
@@ -161,7 +161,7 @@ def test_demo_provider_never_duplicates_or_grows_unbounded():
     # Baseline: the clean rig, nothing armed yet -- nothing above info (the
     # Demo's conventions start every channel fader at the floor, L002 INFO).
     clean = events[0].all_findings
-    assert [f.rule_id for f in clean if f.severity.value != "info"] == []
+    assert [f.rule_id for f in clean if f.severity.value not in ("info", "note")] == []
 
     severities_seen = set()
     quiet_ticks = 0
@@ -201,11 +201,42 @@ def test_unreachable_console_reports_error_not_silence(client):
         msg = ws.receive_json()
         while msg.get("type") != "error":
             msg = ws.receive_json()
-        assert "no reply from 192.0.2.1:2223" in msg["error"]
+        # A timeout ("no reply from") or, on a network that answers for the
+        # address, a refusal ("couldn't reach", the connected socket): either is an error, never a silent watch.
+        assert ("no reply from 192.0.2.1:2223" in msg["error"]
+                or "couldn't reach 192.0.2.1:2223" in msg["error"])
 
     status = client.get("/api/status").json()
     assert status["running"] is False
     assert "192.0.2.1" in status["error"]
+
+
+def test_a_desk_the_network_cannot_reach_reports_error_not_silence(client, monkeypatch):
+    """A SOCKET_ERROR identity (the network refused the request:
+    the wrong subnet at a venue) is truthy, and the page's connect path took
+    it for a desk -- every pass then read nothing and showed no findings.
+    `cli._open_console` refuses it; so does the page's."""
+    from atoo.console import WingConsole
+
+    # The client's own send, not `socket.socket`'s: the test client's own
+    # sockets must go on working.
+    def refused(self, packet):
+        raise OSError(65, "No route to host")
+
+    monkeypatch.setattr(WingConsole, "_send", refused)
+    r = client.post(
+        "/api/watch/start",
+        json={"source": "console", "console": "192.0.2.1", "port": 2223, "timeout": 0.2, "interval": 0.5},
+    )
+    assert r.status_code == 200
+    with client.websocket_connect("/ws/watch") as ws:
+        msg = ws.receive_json()
+        while msg.get("type") != "error":
+            msg = ws.receive_json()
+        assert "couldn't reach 192.0.2.1:2223" in msg["error"]
+        assert "No route to host" in msg["error"]
+    status = client.get("/api/status").json()
+    assert status["running"] is False
 
 
 def test_starting_a_new_session_stops_the_previous_one(client):
@@ -341,33 +372,6 @@ def test_api_plan_carries_the_plans_own_findings():
     assert [(f["source"], f["code"]) for f in body["findings"]][0] == ("verify", "output.socket-out-of-range")
 
 
-def test_a_plan_built_before_18_still_opens_with_its_critic_findings_named():
-    """**A plan whose critic findings carry the older `kind`** -- no
-    `category` and no `code`, which is what every plan.json written before
-    that issue has on disk. They must still reach the dock as critic
-    findings with a code, not as blanks.
-
-    Stated as a two-line plan rather than read out of
-    `examples/touringband/plan.json`, which is where this test used to get
-    its legacy findings. That bundle is rebuilt between shows, and the
-    rebuild of 2026-09-23 wrote newer findings into it -- so the test
-    went green-then-red on a property of the maintainer's working file, while the
-    old shape it exists to defend went untested either way. A legacy plan
-    cannot stop being legacy, so this one is written out here."""
-    from atoo.webui import _plan_findings
-
-    plan = {"meta": {"critic_findings": [
-        {"severity": "error", "kind": "intent", "where": "Drums Comp",
-         "message": "the conventions ask for heavy compression and nothing encodes it"},
-    ]}}
-    critic = [f for f in _plan_findings(plan) if f["source"] == "critic"]
-    assert critic, "sanity: this plan carries critic findings"
-    assert critic[0]["category"] == "intent"
-    assert critic[0]["code"] == "critic.intent"
-    assert "kind" not in critic[0]
-    assert critic[0]["where"] == "Drums Comp"
-
-
 def test_step_04_lists_no_findings_of_its_own(client):
     """An earlier change ("after a plan is rebuilt there's
     typically a very long list of warnings and info findings down the page
@@ -375,15 +379,12 @@ def test_step_04_lists_no_findings_of_its_own(client):
     "Critic pass", "Verify" and "The conventions themselves" lists are
     gone; the plan's findings are in the dock (`publishPlanFindings`) and
     step 04 draws one line counting them. The Python suite cannot see the
-    page, so this pins the served asset.
-
-    The critic's older `kind` is still read -- in Python now
-    (`_plan_finding`, tested above), which is what feeds the dock."""
+    page, so this pins the served asset."""
     js = client.get("/static/setup.js").text
     for gone in ("renderCriticFindings", "renderVerifyFindings", "renderBuildFindings",
                  "setup-findings-list", "The conventions themselves", "meta_grouped"):
         assert gone not in js, f"setup.js still draws a findings list ({gone})"
-    assert 'id="plan-findings-summary"' in js
+    # (the line itself, on the page: test_build_output_dom.py)
     assert "function paintFindingsSummary()" in js
     assert "SP.onFindingsChange(paintFindingsSummary)" in js
     # It counts what the dock SHOWS, and says when a pass never ran.
@@ -444,7 +445,7 @@ def test_step_01_says_whether_the_resolved_conventions_are_fresh(tmp_path, monke
     data = sources()
     assert data["conventions"]["resolved"]["state"] == "fresh"
     [finding] = [f for f in data["findings"] if f["code"] == "build.resolved-conventions"]
-    assert finding["severity"] == "info" and "is fresh" in finding["message"]
+    assert finding["severity"] == "note" and "is fresh" in finding["message"]
 
     house.write_text(HOUSE_CONVENTIONS + "\n- Kick is red.\n")
     data = sources()
@@ -881,7 +882,7 @@ def test_the_page_escapes_a_closing_tag_in_a_console_origin():
     with fastapi_testclient.TestClient(app) as c:
         r = c.get("/")
         assert "</script><b>" not in r.text
-        assert "<\\/script>" in r.text
+        assert "\\u003c/script\\u003e\\u003cb\\u003ex" in r.text
 
 
 def test_watch_js_follows_the_bundle_bars_console(client):
@@ -1604,7 +1605,7 @@ Keys L and Keys R are the one stereo pair on this run.
 MLD VOX is the lead vocal -- alert if it is muted.
 """
 
-INPUT_CSV = """socket,name,category,type,model,phantom,notes
+INPUT_CSV = """patch,name,category,type,model,phantom,notes
 AES50-A 1,Kick,drums,Mic,,FALSE,
 AES50-A 2,MLD VOX,vocals,Mic,,TRUE,lead
 """
@@ -1722,15 +1723,14 @@ def test_an_unparseable_input_list_is_a_finding_not_an_exception(tmp_path):
 def test_the_input_list_is_read_by_the_engines_own_loader(build_client, tmp_path):
     """Not a second CSV reader with its own opinion about what a valid
     input list is. The rows the page gets are `parse_input_list`'s rows."""
-    from atoo.input_list import CANONICAL_COLUMNS, SHEET_COLUMNS, parse_input_list
+    from atoo.input_list import ALL_COLUMNS, parse_input_list
 
     data = build_client.get("/api/build/sources").json()
     expected = parse_input_list((tmp_path / "touringband" / "input.csv").read_text())
-    # The canonical columns, and the desk sheets' three the editors write.
-    assert data["input_list"]["columns"] == list(CANONICAL_COLUMNS) + list(SHEET_COLUMNS)
-    assert data["input_list"]["rows"] == [
-        {column: getattr(row, column) for column in CANONICAL_COLUMNS} for row in expected
-    ]
+    # Every column, the channel, DCA and mute-group cells too.
+    assert data["input_list"]["columns"] == list(ALL_COLUMNS)
+    assert data["input_list"]["rows"] == [row.cells() for row in expected]
+    assert all(set(row) == set(ALL_COLUMNS) for row in data["input_list"]["rows"])
 
 
 def test_a_missing_instructions_file_is_a_quiet_line_on_its_tile_not_a_finding(tmp_path):
@@ -2262,6 +2262,57 @@ def test_new_instructions_writes_an_empty_file_into_the_bundle(tmp_path):
     assert "empty" in data["message"]
 
 
+def test_new_input_list_needs_a_bundle(client):
+    r = client.post("/api/build/input-list/new")
+    assert r.status_code == 400
+    assert "no show bundle open" in r.json()["error"]
+
+
+def test_new_input_list_never_overwrites(build_client, tmp_path):
+    existing = tmp_path / "touringband" / "input.csv"
+    before = existing.read_bytes()
+    r = build_client.post("/api/build/input-list/new",
+                          json={"expected_bundle": str(tmp_path / "touringband")})
+    assert r.status_code == 409
+    assert "nothing was written" in r.json()["error"]
+    assert existing.read_bytes() == before
+
+
+def test_new_input_list_writes_the_columns_and_no_rows_then_a_row_can_be_saved(tmp_path):
+    """A new show starts its list by typing it: the file is the header alone,
+    it reads as loaded with no rows, and the page's own Save puts a row in."""
+    from atoo import input_list
+
+    directory = tmp_path / "newshow"
+    directory.mkdir()
+    app = create_app(initial_bundle=str(directory))
+    with fastapi_testclient.TestClient(app) as c:
+        before = c.get("/api/build/sources").json()["input_list"]
+        assert before["state"] == "missing"
+        r = c.post("/api/build/input-list/new", json={"expected_bundle": str(directory)})
+        assert r.status_code == 200
+        data = r.json()
+        target = directory / "input.csv"
+        header = [col for col in input_list.ALL_COLUMNS if col != input_list.ORDER_COLUMN]
+        assert target.read_text(encoding="utf-8") == ",".join(header) + "\n"
+        assert data["input_list"]["state"] == "loaded"
+        assert data["input_list"]["records"] == []
+        assert data["created"]["slot"] == "input_list"
+        assert "Add row" in data["message"]
+        # And Save works on it: one row typed in the page.
+        saved = c.post("/api/build/input-list/save", json={
+            "expected_bundle": str(directory),
+            "expected_path": data["input_list"]["path"],
+            "expected_sha256": data["input_list"]["sha256"],
+            "record_count": 0,
+            "rows": [{"line": None, "values": {
+                "channel": "1", "patch": "AES50-A 1", "name": "Kick",
+                "category": "Drums", "type": "Mic", "phantom": "FALSE"}}],
+        })
+    assert saved.status_code == 200, saved.text
+    assert "Kick" in target.read_text(encoding="utf-8")
+
+
 def test_the_new_file_controls_are_in_the_served_page(client):
     """The Python suite cannot see the browser. An id renamed on one side
     and not the other is a button that silently does nothing."""
@@ -2273,12 +2324,23 @@ def test_the_new_file_controls_are_in_the_served_page(client):
         "new-conventions",
         "conv-created", "conv-created-text", "conv-replace-default",
         "new-instructions", "instr-create-row", "instr-create-btn",
+        "new-input-list", "input-create-row", "input-create-btn",
     ):
         assert f'id="{element_id}"' in html, f"shell.html has no #{element_id}"
         assert f'"{element_id}"' in js, f"shell.js never reaches #{element_id}"
     for endpoint in ("/api/build/conventions/new", "/api/config/conventions-default",
-                     "/api/build/instructions/new"):
+                     "/api/build/instructions/new", "/api/build/input-list/new"):
         assert endpoint in js, f"shell.js never calls {endpoint}"
+    # Step 04 with no plan: busses.csv and outputs.csv start as cards
+    # (setup.js), each with New file, and become the ordinary tables.
+    setup_js = client.get("/static/setup.js").text
+    for endpoint in ("/api/build/${sheet}/new",):
+        assert endpoint in setup_js, f"setup.js never calls {endpoint}"
+    for sheet in ("bus-sheet", "outputs-sheet"):
+        assert f'"{sheet}"' in setup_js, f"setup.js never names the {sheet} card"
+    for element_id in ("desk-sheets", "desk-sheets-render"):
+        assert f'id="{element_id}"' in html, f"shell.html has no #{element_id}"
+        assert f'"{element_id}"' in setup_js, f"setup.js never reaches #{element_id}"
     # The keys those endpoints answer with, each read by name.
     for key in ("data.message", "data.config_write", "data.created",
                 "written.status", "written.previous",
@@ -2527,12 +2589,8 @@ def test_build_instructions_are_pop_up_help_and_keep_their_text(client):
     # None of them is still a paragraph in the layout.
     for phrase in BUILD_HELP.values():
         assert build.count(phrase) == 1, phrase
-    # The plan table's how-to-read-it note, drawn by setup.js.
-    setup = client.get("/static/setup.js").text
-    assert 'aria-controls="help-plan-table"' in setup
-    assert 'class="help-popover" id="help-plan-table"' in setup
-    assert "Ch is the channel the plan puts the input on, in the color it sets." in setup
-    assert '<p class="panel-note">Ch is the channel number' not in setup
+    # The plan table's how-to-read-it note, drawn by setup.js, is opened
+    # in the browser: test_build_output_dom.py.
 
 
 def test_shell_js_opens_and_closes_the_pop_up_help(client):
@@ -2709,7 +2767,7 @@ def test_a_drafted_watchlist_is_a_finding_that_opens_watch(run_client, tmp_path)
     status = _wait_for_build(run_client)
     drafted = [f for f in status["findings"] if f["code"] == "build.watchlist-drafted"]
     assert len(drafted) == 1, status["findings"]
-    assert drafted[0]["severity"] == "info"
+    assert drafted[0]["severity"] == "note"
     assert drafted[0]["message"].startswith("1 condition(s) drafted into touringband/watch.json")
     assert '"source": "drafted"' in drafted[0]["message"]
     assert "never written over the top" in drafted[0]["message"]
@@ -2934,8 +2992,8 @@ def _streaming_plan_provider(refused=False, **kw):
     plan = copy.deepcopy(REAL_PLANS["touringband"])
     if refused:
         no_such = {"group": "LCL", "sockets": [99]}
-        plan["outputs"]["Matrix"]["socket"] = dict(no_such)
-        plan["outputs"]["Matrix"]["sockets"] = [dict(no_such)]
+        plan["outputs"]["Matrix"]["patch"] = dict(no_such)
+        plan["outputs"]["Matrix"]["patches"] = [dict(no_such)]
     plan.pop("meta", None)
     plan.setdefault("unassigned_inputs", [])
     plan.setdefault("notes", [])
@@ -3295,9 +3353,10 @@ def test_the_stale_page_banner_is_on_the_page_and_starts_hidden(client):
 def test_every_write_the_page_sends_says_what_the_page_reviewed(client):
     """apply.js is the only file that sends a console write. Each of the
     three carries the bundle it shows, and the thing it reviewed -- the
-    fields `webui` refuses a confirmed write without."""
+    fields `webui` refuses a confirmed write without. Keep this in the show,
+    a write to the show's files, carries the bundle too."""
     js = client.get("/static/apply.js").text
-    assert js.count("expected_bundle: bundleShown()") == 3
+    assert js.count("expected_bundle: bundleShown()") == 4
     assert "expected_plan_sha256: (preflight && preflight.plan_sha256)" in js
     assert "run.review.review_id" in js and "expected_review_id" in js
     assert "expected_undo_id: AV.topId()" in js
@@ -3389,7 +3448,7 @@ def test_the_apply_view_groups_its_warnings_and_the_journal_keeps_each():
                 "assigned during generation -- verify before trusting this write"
                 for n in range(1, 5)]
     journal = {"dry_run": False, "writes": [], "warnings": list(warnings)}
-    payload = _apply_payload(journal, None, None)
+    payload = _apply_payload(journal, None)
     assert payload["warnings"] == [
         "ch 1-4 (4 channels): patch socket was not stated in the input list and was "
         "assigned during generation -- verify before trusting this write"]
@@ -3413,9 +3472,8 @@ def test_setup_js_jumps_a_grouped_finding_to_each_members_row(client):
 def test_starting_a_build_blanks_the_plan_it_replaces():
     """The build moves plan.json aside as it starts;
     step 04 stops showing it at the same moment."""
-    from fastapi.testclient import TestClient
     from atoo.webui import create_app
-    js = TestClient(create_app()).get("/static/setup.js").text
+    js = fastapi_testclient.TestClient(create_app()).get("/static/setup.js").text
     start = js[js.index("async function startBuild()"):]
     start = start[:start.index("\n  }\n")]
     assert start.index("clearFindingsForBuild();") < start.index("current = null;") \
@@ -3484,7 +3542,7 @@ def test_the_outputs_table_lists_every_feed_of_a_matrix(client):
     naming it, on a channel, a bus or a Main. Since piece 3 the Outputs
     table is the bus sheet: a row's Sources cell is busses.csv's, and a
     blank one shows the plan's, from `GET /api/build/bus-sheet`'s `derived`
-    rows (`sheets.bus_rows_from_plan`, through `plan_compat.matrix_feeds`).
+    rows (`sheets.bus_rows_from_plan`, through `plan_outputs.matrix_feeds`).
     Checked in Chromium on the church desk's captured show; this pins the
     served asset."""
     js = client.get("/static/setup.js").text
@@ -3513,15 +3571,15 @@ def test_watch_edits_the_sheets_in_build_and_says_what_it_read(client):
             "to Watch to see it.") in html
     assert 'id="plan-back-to-watch">Back to Watch</button>' in html
     for text in ('const SHEET_DIFFERS = "CV023";', "function sheetLinks(f)",
-                 'data-sheet-go="apply"', 'data-sheet-go="build" data-row="',
-                 ">Open in Apply</button>", ">Show in Build 04</button>",
+                 '"data-sheet-go": "apply"', '"data-sheet-go": "build", "data-row": planRowId(f.strip)',
+                 '"Open in Apply"', '"Show in Build 04"',
                  'editSheets.addEventListener("click", () => SP.sheetsFromWatch());',
                  'SP.activateMode("apply");', "SP.applyTheDifference();",
                  "function renderSheetRead(read)", '" change waits" : " changes wait"',
                  '"nothing waits for Apply."', "editSheets.hidden = !show || !!show.demo;"):
         assert text in watch, f"watch.js never has {text}"
     for text in ("_blank", "&#8599;", "&rarr;</a>"):
-        assert text not in watch.split("function sheetLinks(f)")[1].split("function findingHtml")[0]
+        assert text not in watch.split("function sheetLinks(f)")[1].split("function findingCell")[0]
     assert "SP.sheetsFromWatch = (row) => {" in setup
     assert "/^plan-(channel|bus|output)-[a-z0-9-]*$/.test(row)" in setup
     assert "SP.applyTheDifference = applyTheDifference;" in apply_js
@@ -3560,10 +3618,10 @@ def test_step_04_edits_the_desk_sheets_with_the_maintainers_words(client):
                  "Save is locked:", "data-bus-save", "data-bus-discard", "Save busses.csv",
                  # Revision 3: a row's sources and their tap fold
                  # open under it; its Outputs are badges, edited in Outputs.
-                 'const BUS_DETAIL_COLS = [["sources", "Sources"], ["tap", "Tap"], ["fx", "FX"], ["preset", "Preset"],',
-                 '["dca", "DCA"], ["mute_group", "Mute group"], ["label", "Label"], ["notes", "Notes"]];',
-                 "worked out from the other rows\\' sources; edit those to change it",
-                 'class="row-refusal"', "row-refused", "is-refused", "is-edited"):
+                 # Every column but the row's own folds open, from the
+                 # server's `columns`.
+                 'busSheet.columns.filter((col) => col !== "bus" && !BUS_ROW_COLS.includes(col))',
+                 'h("tr", { class: "row-refusal"', "row-refused", "is-refused", "is-edited"):
         assert text in js, f"setup.js never has {text}"
     for text in ("collect: collectRows,", 'fetch("/api/capture"', '"/api/capture/defaults?"',
                  'kind: "snap"', "if (data.plan_updated) {", "openNewShowChooser"):
@@ -3571,8 +3629,8 @@ def test_step_04_edits_the_desk_sheets_with_the_maintainers_words(client):
     # The Channels Save reads as the Busses one does ("Save input.csv"), and
     # both are hidden until there is something to save (the style guide, §4).
     assert 'id="plan-input-save-btn" disabled hidden>Save input.csv</button>' in html
-    assert '`${busSheet.dirty || busSheet.behind ? "" : " hidden"}`' in js
-    assert "n.hidden = !(busSheet.dirty || busSheet.behind);" in js
+    # (the Busses Save, hidden until an edit, in the browser:
+    # test_build_output_dom.py)
     for element_id in ("new-show-dialog", "ns-start", "ns-read", "ns-snap-change", "ns-model",
                        "ns-folder", "ns-go", "plan-input-refusals"):
         assert f'id="{element_id}"' in html, f"shell.html has no #{element_id}"
@@ -3617,6 +3675,96 @@ def test_a_new_info_row_lights_in_the_info_colour_not_the_accent(client):
     could not be read until the fade ended. The page was checked in Chromium
     in both themes."""
     css = client.get("/static/styles.css").text
-    assert "#alert-table tr.row-new.sev-row-info { animation-name: flash-new-info; }" in css
+    assert ("#alert-table tr.row-new:is(.sev-row-info, .sev-row-note) "
+            "{ animation-name: flash-new-info; }") in css
     assert ("@keyframes flash-new-info { from { background: var(--info-bg); } "
             "to { background: transparent; } }") in css
+
+
+def test_a_source_file_that_is_there_but_not_text_is_an_error_on_its_tile(tmp_path):
+    """Not "missing": the file is there, and the tile says why it cannot be
+    read, by a code naming which file it is."""
+    from atoo.webui import _build_source_payload
+
+    path = tmp_path / "instructions.md"
+    path.write_bytes(b"\xff\xfe\x00 not utf-8 \xc3\x28")
+    payload = _build_source_payload("instructions", path=path, origin="bundle", show=None)
+    [finding] = payload["findings"]
+    assert (finding["severity"], finding["code"]) == ("error", "build.instructions-unreadable")
+    assert "is not text this can read" in finding["message"]
+
+
+SHEET_NEW = (("bus-sheet", "busses.csv", ("bus", "name", "role", "width")),
+             ("outputs-sheet", "outputs.csv", ("output", "source", "notes")))
+
+
+def test_new_sheet_needs_a_bundle(client):
+    for slot, _file, _columns in SHEET_NEW:
+        r = client.post(f"/api/build/{slot}/new")
+        assert r.status_code == 400
+        assert "no show bundle open" in r.json()["error"]
+
+
+def test_new_sheet_never_overwrites(tmp_path):
+    directory = tmp_path / "newshow"
+    directory.mkdir()
+    app = create_app(initial_bundle=str(directory))
+    with fastapi_testclient.TestClient(app) as c:
+        for slot, name, _columns in SHEET_NEW:
+            (directory / name).write_text("mine\n")
+            r = c.post(f"/api/build/{slot}/new", json={"expected_bundle": str(directory)})
+            assert r.status_code == 409
+            assert "nothing was written" in r.json()["error"]
+            assert (directory / name).read_text() == "mine\n"
+
+
+def test_new_sheet_is_refused_for_the_wrong_bundle(tmp_path):
+    directory = tmp_path / "newshow"
+    directory.mkdir()
+    app = create_app(initial_bundle=str(directory))
+    with fastapi_testclient.TestClient(app) as c:
+        for slot, name, _columns in SHEET_NEW:
+            r = c.post(f"/api/build/{slot}/new", json={"expected_bundle": str(tmp_path / "other")})
+            assert r.status_code == 409 and r.json()["stale"] == "bundle"
+            assert not (directory / name).exists()
+
+
+def test_new_sheets_write_their_columns_and_a_row_saves_with_no_plan(tmp_path):
+    """A show with no plan can start busses.csv and outputs.csv: each is its
+    columns and no rows, reads as present and empty, and a Save writes the
+    sheet only and says a build lays it on."""
+    directory = tmp_path / "newshow"
+    directory.mkdir()
+    app = create_app(initial_bundle=str(directory))
+    with fastapi_testclient.TestClient(app) as c:
+        eb = str(directory)
+        before = c.get("/api/build/bus-sheet").json()
+        assert before["bus_sheet"]["present"] is False and before["plan"] is False
+        for slot, name, columns in SHEET_NEW:
+            r = c.post(f"/api/build/{slot}/new", json={"expected_bundle": eb})
+            assert r.status_code == 200, r.text
+            data = r.json()
+            assert (directory / name).read_text().splitlines()[0].split(",")[:len(columns)] \
+                == list(columns)
+            assert len((directory / name).read_text().splitlines()) == 1
+            assert data["created"]["slot"] == slot.replace("-", "_")
+            assert "Add row" in data["message"]
+        assert c.get("/api/build/bus-sheet").json()["bus_sheet"]["records"] == []
+        assert c.get("/api/build/outputs-sheet").json()["outputs_sheet"]["rows"] == []
+
+        sha = c.get("/api/build/bus-sheet").json()["bus_sheet"]["sha256"]
+        saved = c.post("/api/build/bus-sheet/save", json={
+            "expected_bundle": eb, "expected_sha256": sha, "record_count": 0,
+            "rows": [{"line": None, "values": {"bus": "Bus 7", "name": "Choir Wedge",
+                                               "role": "monitor", "width": "mono"}}]})
+        assert saved.status_code == 200, saved.text
+        assert "Choir Wedge" in (directory / "busses.csv").read_text()
+        assert "no plan.json to update yet" in saved.json()["message"]
+
+        sha = c.get("/api/build/outputs-sheet").json()["outputs_sheet"]["sha256"]
+        saved = c.post("/api/build/outputs-sheet/save", json={
+            "expected_bundle": eb, "expected_sha256": sha,
+            "rows": [{"output": "LCL 5", "source": "Bus 7", "notes": "choir wedge"}]})
+        assert saved.status_code == 200, saved.text
+        assert "LCL 5" in (directory / "outputs.csv").read_text()
+        assert not (directory / "plan.json").exists()

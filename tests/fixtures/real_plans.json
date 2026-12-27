@@ -569,14 +569,14 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Drum wedge",
-          "socket": {
+          "patch": {
             "group": "LCL",
             "sockets": [
               3,
               4
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "LCL",
               "sockets": [
@@ -590,14 +590,14 @@
           {
             "type": "dedicated_output",
             "label": "Drum wedge",
-            "socket": {
+            "patch": {
               "group": "LCL",
               "sockets": [
                 3,
                 4
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "LCL",
                 "sockets": [
@@ -631,14 +631,14 @@
     },
     "outputs": {
       "Main": {
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             1,
             2
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "LCL",
             "sockets": [
@@ -657,8 +657,8 @@
         "index": 1
       },
       "Matrix": {
-        "socket": null,
-        "sockets": [],
+        "patch": null,
+        "patches": [],
         "fader": {
           "fader_db": null,
           "muted": null
@@ -1522,14 +1522,14 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Drummer IEM",
-          "socket": {
+          "patch": {
             "group": "LCL",
             "sockets": [
               3,
               4
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "LCL",
               "sockets": [
@@ -1543,14 +1543,14 @@
           {
             "type": "dedicated_output",
             "label": "Drummer IEM",
-            "socket": {
+            "patch": {
               "group": "LCL",
               "sockets": [
                 3,
                 4
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "LCL",
                 "sockets": [
@@ -1574,14 +1574,14 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Vocal monitor",
-          "socket": {
+          "patch": {
             "group": "LCL",
             "sockets": [
               5,
               6
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "LCL",
               "sockets": [
@@ -1595,14 +1595,14 @@
           {
             "type": "dedicated_output",
             "label": "Vocal monitor",
-            "socket": {
+            "patch": {
               "group": "LCL",
               "sockets": [
                 5,
                 6
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "LCL",
                 "sockets": [
@@ -1626,13 +1626,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Outboard reverb send",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               3
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -1645,13 +1645,13 @@
           {
             "type": "dedicated_output",
             "label": "Outboard reverb send",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 3
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -1684,14 +1684,14 @@
     },
     "outputs": {
       "Main": {
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             1,
             2
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "LCL",
             "sockets": [
@@ -1710,8 +1710,8 @@
         "index": 1
       },
       "Matrix": {
-        "socket": null,
-        "sockets": [],
+        "patch": null,
+        "patches": [],
         "fader": {
           "fader_db": null,
           "muted": null
@@ -3185,13 +3185,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Monitor 1",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               41
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -3204,13 +3204,13 @@
           {
             "type": "dedicated_output",
             "label": "Monitor 1",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 41
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -3233,13 +3233,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Monitor 3",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               43
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -3252,13 +3252,13 @@
           {
             "type": "dedicated_output",
             "label": "Monitor 3",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 43
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -3281,13 +3281,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Monitor 5",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               45
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -3300,13 +3300,13 @@
           {
             "type": "dedicated_output",
             "label": "Monitor 5",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 45
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -3329,13 +3329,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "Outboard reverb send",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               25
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -3348,13 +3348,13 @@
           {
             "type": "dedicated_output",
             "label": "Outboard reverb send",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 25
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -3375,14 +3375,14 @@
     },
     "outputs": {
       "Main": {
-        "socket": {
+        "patch": {
           "group": "USB",
           "sockets": [
             47,
             48
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "USB",
             "sockets": [
@@ -3401,8 +3401,8 @@
         "index": 1
       },
       "Matrix": {
-        "socket": null,
-        "sockets": [],
+        "patch": null,
+        "patches": [],
         "fader": {
           "fader_db": null,
           "muted": null
@@ -6053,13 +6053,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "MON1",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               41
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -6072,13 +6072,13 @@
           {
             "type": "dedicated_output",
             "label": "MON1",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 41
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -6101,13 +6101,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "MON3",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               42
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -6120,13 +6120,13 @@
           {
             "type": "dedicated_output",
             "label": "MON3",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 42
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -6149,13 +6149,13 @@
         "destination": {
           "type": "dedicated_output",
           "label": "MON5",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               43
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -6168,13 +6168,13 @@
           {
             "type": "dedicated_output",
             "label": "MON5",
-            "socket": {
+            "patch": {
               "group": "A",
               "sockets": [
                 43
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "A",
                 "sockets": [
@@ -6207,14 +6207,14 @@
     },
     "outputs": {
       "Main": {
-        "socket": {
+        "patch": {
           "group": "USB",
           "sockets": [
             47,
             48
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "USB",
             "sockets": [
@@ -6233,13 +6233,13 @@
         "index": 1
       },
       "Matrix": {
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             7
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "LCL",
             "sockets": [

@@ -12,7 +12,11 @@ adds the network the maintainer's desk sat behind on 2026-10-13:
 * `silent`: addresses the desk never answers at all, the way a WING does
   not answer a leaf it does not have;
 * `drop_first`: `{address: n}`, the first n replies to that address lost
-  on the way back -- a dropped datagram the client must retry.
+  on the way back -- a dropped datagram the client must retry;
+* `quiet_after_writes`: the desk takes that many writes and then answers
+  nothing more and takes nothing more -- a desk that loses power or its
+  network partway through an apply. `writes` counts what
+  it took.
 
 It records what a test needs to see about the client's behaviour:
 `requests` (every request, in arrival order), `replies_sent` (the
@@ -41,8 +45,11 @@ from atoo.console import NODE_DUMP_MODE, decode_message, encode_message
 class UdpDesk:
     def __init__(self, desk, *, latency: float = 0.0, jitter: float = 0.0,
                  seed: int = 0, silent: set[str] | None = None,
-                 drop_first: dict[str, int] | None = None):
+                 drop_first: dict[str, int] | None = None,
+                 quiet_after_writes: int | None = None):
         self.desk = desk
+        self.quiet_after_writes = quiet_after_writes
+        self.writes = 0
         self.latency = latency
         self.jitter = jitter
         self.rng = random.Random(seed)
@@ -69,6 +76,11 @@ class UdpDesk:
         for thread in self._threads:
             thread.start()
 
+    @property
+    def quiet(self) -> bool:
+        """Whether the desk has stopped answering (`quiet_after_writes`)."""
+        return self.quiet_after_writes is not None and self.writes >= self.quiet_after_writes
+
     # -- the desk ----------------------------------------------------------
 
     def _answer(self, address: str, typetag: str, args: list):
@@ -81,7 +93,10 @@ class UdpDesk:
         if typetag == "s" and args == [NODE_DUMP_MODE]:
             dump = self.desk.node_dump(address)
             return address, "s", [dump if dump is not None else "NODE NOT FOUND"]
-        if typetag == "s":
+        if typetag == "s" and address not in getattr(self.desk, "values", {}):
+            # A node write (`set_node`, "key=value" to the node). A string to
+            # a leaf the desk holds is a parameter write, which a WING does
+            # not answer.
             reply = self.desk.set_node(address, args[0])
             return "/*", "s", list(reply.args)
         self.desk.set_param(address, args[0], typetag)
@@ -99,6 +114,10 @@ class UdpDesk:
                 return
             request = decode_message(data)
             self.requests.append((request.address, request.typetag))
+            if self.quiet:
+                continue
+            if request.typetag and request.args != [NODE_DUMP_MODE]:
+                self.writes += 1
             answer = self._answer(request.address, request.typetag, request.args)
             if answer is None or request.address in self.silent:
                 continue

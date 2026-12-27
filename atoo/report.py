@@ -45,8 +45,9 @@ def verify_at_generation_status(*, verify_result) -> dict:
         "ok": not blocked,
         "error_count": error_count,
         "warning_count": len(verify_result.warnings),
-        # Notes never block (verify_plan's `info`); counted so a reader of
-        # plan.json alone can see there are choices to review.
-        "note_count": len(getattr(verify_result, "infos", []) or []),
+        # INFOs and NOTEs never block; counted so a reader of plan.json alone
+        # can see there is something to review, and choices made.
+        "info_count": len(getattr(verify_result, "infos", []) or []),
+        "note_count": len(getattr(verify_result, "notes", []) or []),
         "summary": "BLOCKED -- do not apply" if blocked else "OK",
     }

@@ -163,7 +163,7 @@ def _dock_counts(plan: dict) -> dict:
     """What the Findings dock counts (`shell.js` `dockEntries` and
     `renderFindings`): one row per (severity, code, where) across
     origins; "to check" is every ERROR and WARNING but the critic's;
-    "choices" every INFO that is not a build detail."""
+    "choices" every NOTE that is not a build detail."""
     seen, entries = {}, []
     for finding in webui._plan_findings(plan):
         key = (finding["severity"], finding.get("code") or "", finding.get("where") or "")
@@ -173,7 +173,7 @@ def _dock_counts(plan: dict) -> dict:
             continue
         seen.setdefault(key, {origin})
         entries.append(finding)
-    infos = [f for f in entries if f["severity"] == "info"]
+    infos = [f for f in entries if f["severity"] == "note"]
     return {
         "check": sum(1 for f in entries if f["severity"] in ("error", "warning")
                      and f.get("source") != "critic"),
@@ -287,7 +287,7 @@ def test_a_repair_note_is_an_info_in_builds_plain_stream():
     a build detail, never a warning. The model's own remark stays one."""
     from atoo.cli import _note_diagnostic
 
-    assert _note_diagnostic({"text": "x", "source": "repair"}).severity == Severity.INFO
+    assert _note_diagnostic({"text": "x", "source": "repair"}).severity == Severity.NOTE
     assert _note_diagnostic({"text": "x", "source": "model"}).severity == Severity.WARNING
 
 

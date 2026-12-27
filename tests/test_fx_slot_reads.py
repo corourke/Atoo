@@ -66,7 +66,7 @@ def test_a_slot_that_holds_none_is_not_asked_for_the_plans_parameters(model, ini
     result, udp = _preview(model, _slot_desk(model, holds="NONE"), initialize=initialize)
     asked = {address for address, _ in udp.requests}
     assert not asked & params
-    [line] = [w for w in result.warnings if w.startswith("INFO the preview read the desk")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE the preview read the desk")]
     assert "did not answer" not in line
 
 
@@ -74,7 +74,7 @@ def test_a_slot_that_holds_none_is_not_asked_for_the_plans_parameters(model, ini
 def test_it_says_what_it_did_not_read_and_why(model):
     result, _ = _preview(model, _slot_desk(model, holds="NONE"))
     [note] = [w for w in result.warnings if "were not read: the desk holds" in w and "/fx/5" in w]
-    assert note.startswith("INFO ") and "/fx/5" in note
+    assert note.startswith("NOTE ") and "/fx/5" in note
     assert "holds NONE in /fx/5/mdl and the plan sets V-REV" in note
     assert "writes it first and then each of them" in note
     count = int(note.split()[1].replace(",", ""))
@@ -96,7 +96,7 @@ def test_a_request_count_in_the_line_still_equals_what_the_desk_received(model):
     from tests.test_preview_read_stats import assert_line_equals_what_the_desk_received
 
     result, udp = _preview(model, _slot_desk(model, holds="NONE"))
-    [line] = [w for w in result.warnings if w.startswith("INFO the preview read the desk")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE the preview read the desk")]
     assert_line_equals_what_the_desk_received(line, udp)
 
 
@@ -154,7 +154,7 @@ def test_the_reset_does_not_read_leaves_it_will_skip_as_under_another_model(mode
     monkeypatch.setattr(init, "read_desk", recording)
     result, _ = _preview(model, _slot_desk(model, holds="NONE"))
     capture = init.load_capture(model)
-    [line] = [w for w in result.warnings if w.startswith("INFO reset to initialized")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE reset to initialized")]
     assert "under a selector the plan sets to another model" in line
     import re
 

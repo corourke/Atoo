@@ -604,7 +604,7 @@ def expand_channel(channel: dict, library) -> list[Diagnostic]:
     changed = [a for a in ordered(overridden) if overridden[a] != explicit[a]]
     if changed:
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="preset.overridden", where=where,
+            severity=Severity.NOTE, code="preset.overridden", where=where,
             message=f"{label}: the plan's own processing wins at {len(changed)} address(es) "
                     f"the preset {preset.name!r} also sets -- "
                     + "; ".join(_override_text(a, overridden[a], explicit[a])
@@ -613,7 +613,7 @@ def expand_channel(channel: dict, library) -> list[Diagnostic]:
     if not_on_strip:
         sections = sorted({a.split("/")[0] for a in not_on_strip})
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="preset.leaf-not-on-strip", where=where,
+            severity=Severity.NOTE, code="preset.leaf-not-on-strip", where=where,
             message=f"{label}: {len(not_on_strip)} of the preset {preset.name!r} values are for "
                     f"nodes a {bank} strip does not have ({', '.join(sections)}) and are not "
                     "carried into the plan",
@@ -625,7 +625,7 @@ def expand_channel(channel: dict, library) -> list[Diagnostic]:
         if off_list:
             parts.append("left out, so the strip keeps what it holds: " + "; ".join(off_list))
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="preset.value-not-on-strip", where=where,
+            severity=Severity.NOTE, code="preset.value-not-on-strip", where=where,
             message=f"{label}: the preset {preset.name!r} makes a choice {_a(bank)} {bank} "
                     "strip does not offer -- " + ". ".join(parts),
             source="build"))
@@ -654,7 +654,7 @@ def expand_plan(plan: dict, library) -> list[Diagnostic]:
                             f"{values['preset']} ({len(values['leaves'])})")
     if expanded:
         findings.insert(0, Diagnostic(
-            severity=Severity.INFO, code="preset.expanded", where="plan",
+            severity=Severity.NOTE, code="preset.expanded", where="plan",
             message=f"{len(expanded)} channel(s) carry a preset's values, resolved from "
                     f"{library.directory} and written at the processing stage: "
                     + ", ".join(expanded),

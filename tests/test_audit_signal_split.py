@@ -77,7 +77,7 @@ def _split(state, rule_id="R012", plan=None):
 
 def test_the_split_is_a_warning_and_its_announcement_an_info():
     r012, r013 = _rule("R012"), _rule("R013")
-    assert (r012.severity, r013.severity) == (Severity.WARNING, Severity.INFO)
+    assert (r012.severity, r013.severity) == (Severity.WARNING, Severity.NOTE)
     assert r012.category == r013.category == "routing"
     assert r012.scope is r013.scope is RuleScope.HAZARD
 
@@ -189,7 +189,7 @@ def test_a_plan_that_states_every_leg_stands_r012_down_and_r013_says_so():
     state, plan = _parallel_state(), _parallel_plan()
     assert _split(state, plan=plan) == []
     [note] = _split(state, "R013", plan=plan)
-    assert note.severity is Severity.INFO
+    assert note.severity is Severity.NOTE
     assert 'CH 1 "Kick" reaches MAIN 1 by more than one route' in note.message
     assert "asked for" in note.message
 

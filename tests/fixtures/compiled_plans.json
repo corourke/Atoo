@@ -570,14 +570,14 @@
           "destination": {
             "type": "dedicated_output",
             "label": "Drum wedge",
-            "socket": {
+            "patch": {
               "group": "LCL",
               "sockets": [
                 3,
                 4
               ]
             },
-            "sockets": [
+            "patches": [
               {
                 "group": "LCL",
                 "sockets": [
@@ -591,14 +591,14 @@
             {
               "type": "dedicated_output",
               "label": "Drum wedge",
-              "socket": {
+              "patch": {
                 "group": "LCL",
                 "sockets": [
                   3,
                   4
                 ]
               },
-              "sockets": [
+              "patches": [
                 {
                   "group": "LCL",
                   "sockets": [
@@ -632,14 +632,14 @@
       },
       "outputs": {
         "Main": {
-          "socket": {
+          "patch": {
             "group": "LCL",
             "sockets": [
               1,
               2
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "LCL",
               "sockets": [
@@ -658,8 +658,8 @@
           "index": 1
         },
         "Matrix": {
-          "socket": null,
-          "sockets": [],
+          "patch": null,
+          "patches": [],
           "fader": {
             "fader_db": null,
             "muted": null

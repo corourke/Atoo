@@ -176,6 +176,11 @@ def _read_config() -> tuple[Path, dict] | None:
     except _toml.TOMLDecodeError as exc:
         print(f"{path}: not valid TOML -- {exc} -- ignoring it", file=sys.stderr)
         return None
+    except UnicodeDecodeError:
+        # One byte from another encoding -- an accented path saved from an
+        # editor that is not UTF-8 -- must not stop every command: this file is never fatal.
+        print(f"{path}: not UTF-8 text -- save it as UTF-8 -- ignoring it", file=sys.stderr)
+        return None
 
     return path, data
 
@@ -297,6 +302,16 @@ def load_default_workspace() -> Path | None:
     return _load_default_from_section("workspace", expect="dir")
 
 
+#: The ports a console can be on: a UDP port number.
+PORT_RANGE = (1, 65535)
+
+
+def port_or_none(value: int) -> "int | None":
+    """`value` when it is a port a socket can use, else None."""
+    low, high = PORT_RANGE
+    return value if low <= value <= high else None
+
+
 def load_console_defaults() -> dict:
     """``[console]`` from ``~/.atoo.config`` --
     ``{"address": str|None, "port": int|None, "timeout": float|None}``.
@@ -324,11 +339,11 @@ def load_console_defaults() -> dict:
     malformed key drops *that key* rather than the section.
 
     Same quiet-but-visible posture as the rest of this module: a wrong
-    type prints one line and is ignored, never raises. `port` and
-    `timeout` are deliberately not range-checked here -- argparse does
-    not range-check the matching flags either, and a config file
-    inventing a second set of rules for the same values is how two
-    sources of one fact start to drift.
+    type prints one line and is ignored, never raises. A `port` outside
+    1-65535 is ignored the same way, by `port_or_none`, the one rule the
+    `--port` flags and `ATOO_CONSOLE_PORT` use too (it was an
+    `OverflowError` traceback from the socket). `timeout` is not
+    range-checked.
     """
     empty = {"address": None, "port": None, "timeout": None}
     read = _read_config()
@@ -358,11 +373,12 @@ def load_console_defaults() -> dict:
     if "port" in table:
         # bool before int on purpose: `port = true` is an `int` to
         # isinstance, and would sail through as port 1.
-        if isinstance(table["port"], int) and not isinstance(table["port"], bool):
+        if isinstance(table["port"], int) and not isinstance(table["port"], bool) \
+                and port_or_none(table["port"]) is not None:
             out["port"] = table["port"]
         else:
-            print(f"{path}: [console] port should be a number, e.g. port = 2223 "
-                  "-- ignoring it", file=sys.stderr)
+            print(f"{path}: [console] port should be a number from 1 to 65535, "
+                  "e.g. port = 2223 -- ignoring it", file=sys.stderr)
 
     if "timeout" in table:
         if isinstance(table["timeout"], (int, float)) and not isinstance(table["timeout"], bool):
@@ -466,6 +482,21 @@ def set_default_workspace(target: Path, *, replace: bool = False) -> dict:
     return _set_default("workspace", target, replace=replace)
 
 
+def _trailing_comment(text: str, existing) -> str:
+    """The `#` comment after the value on a `default = ...` line, with the
+    space before it, or "" -- so replacing the value keeps the note the
+    engineer wrote beside it. A `#` inside the value (a path may hold one)
+    is told apart by parsing what comes before it."""
+    for at in (i for i, ch in enumerate(text) if ch == "#"):
+        try:
+            if _toml.loads(text[:at]).get("default") == existing:
+                start = len(text[:at].rstrip())
+                return text[start:]
+        except _toml.TOMLDecodeError:
+            continue
+    return ""
+
+
 def _set_default(section: str, target: Path, *, replace: bool = False) -> dict:
     """Make ``target`` the ``[<section>] default`` in
     ``~/.atoo.config``, changing nothing else in that file.
@@ -504,12 +535,16 @@ def _set_default(section: str, target: Path, *, replace: bool = False) -> dict:
     if section not in WRITABLE_SECTIONS:
         raise ValueError(f"Atoo does not write [{section}]")
     target = Path(target)
-    path = config_path()
+    # A symlinked config (a dotfiles repository) is edited where it lives:
+    # renaming a new file over the link would replace the link and leave
+    # the real file as it was. Messages still name it ~/.atoo.config.
+    link = config_path()
+    path = link.resolve()
     value = config_value_for(target)
     line = f"default = {_toml_basic_string(value)}"
     # Messages name the file the way a person does -- ~/.atoo.config.
-    shown = config_value_for(path)
-    result = {"config_path": str(path), "value": value, "previous": None}
+    shown = config_value_for(link)
+    result = {"config_path": str(link), "value": value, "previous": None}
 
     if not path.exists():
         text = f"[{section}]\n{line}\n"
@@ -578,7 +613,8 @@ def _set_default(section: str, target: Path, *, replace: bool = False) -> dict:
         if key is not None:
             indent = _DEFAULT_KEY.match(lines[key]).group(1)
             ending = lines[key][len(lines[key].rstrip("\r\n")):] or "\n"
-            lines[key] = f"{indent}{line}{ending}"
+            comment = _trailing_comment(lines[key].rstrip("\r\n"), existing)
+            lines[key] = f"{indent}{line}{comment}{ending}"
         else:
             head = lines[header]
             ending = head[len(head.rstrip("\r\n")):]

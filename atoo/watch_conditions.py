@@ -976,7 +976,8 @@ def row_problems(cond: object) -> dict:
 # `fader_db < -40` holds as `>= -40`, which alerts when the fader is below
 # -40 dB.
 _ALERT_ORDERING = {">": "at or below", "<": "at or above", ">=": "below", "<=": "above"}
-_SEVERITY_WORDS = {"error": "an error", "warning": "a warning", "info": "information"}
+_SEVERITY_WORDS = {"error": "an error", "warning": "a warning", "info": "information",
+                   "note": "a note"}
 _MODE_WORDS = {"pre": "pre-fader", "post": "post-fader", "group": "in group mode"}
 
 
@@ -1211,6 +1212,9 @@ def parse_watch_conditions(text: str, source: str = "<string>") -> list[dict]:
         data = json.loads(text)
     except json.JSONDecodeError as exc:
         raise WatchConditionsError(f"{source}: not valid JSON -- {exc}") from exc
+    except RecursionError:
+        raise WatchConditionsError(f"{source}: nested too deeply to read -- a watch-conditions "
+                                   "file is a list of conditions") from None
 
     if not isinstance(data, dict) or "watch_conditions" not in data:
         raise WatchConditionsError(
@@ -1293,7 +1297,16 @@ def load_watch_conditions(path: str | Path) -> list[dict]:
     makes between "couldn't read it" (left to the caller/OSError) and "read
     it, but it's wrong" (this module's own exception)."""
     p = Path(path)
-    return parse_watch_conditions(p.read_text(encoding="utf-8"), source=str(p))
+    # A path holding a NUL byte, or a file that is not UTF-8, is a sentence
+    # too, not a traceback.
+    try:
+        text = p.read_text(encoding="utf-8")
+    except UnicodeDecodeError:
+        raise WatchConditionsError(f"{p}: not UTF-8 text -- is it the file you meant?") from None
+    except ValueError:
+        raise WatchConditionsError(f"the watch-conditions path holds a character no file "
+                                   f"name can have (a NUL byte): {str(p)!r}") from None
+    return parse_watch_conditions(text, source=str(p))
 
 
 # --------------------------------------------------------------------------
@@ -1534,11 +1547,13 @@ def _resolve_channel_base(state: ConsoleState, name: str) -> str | None:
     from index resolution (a DCA/mute-group name against a fixed
     `base_fmt`) to strip-base resolution (bases discovered dynamically,
     spanning two banks)."""
-    target = name.strip().lower()
+    from atoo.audit import _desk_key
+
+    target = _desk_key(name)
     matches = [
         base for base in strip_bases(state)
         if (live_name := state.name(base)) is not None
-        and live_name.strip().lower() == target
+        and _desk_key(live_name) == target
     ]
     return matches[0] if len(matches) == 1 else None
 
@@ -1861,7 +1876,7 @@ def _resolve_scoped(state: ConsoleState, target: Target, cond: dict) -> _Resolut
         _, bank, n = base.split("/")
         literal = state.name(base).strip()
         notes.append(watch_note(Diagnostic.audit(
-            rule_id, Severity.INFO, "watch", description,
+            rule_id, Severity.NOTE, "watch", description,
             f"{target.text.strip()!r} is read as the {word} named {target.name!r}, not as "
             f"the strip named {literal!r} at {base} -- a kind word followed by a name is "
             f"that form. To watch that strip, write {CANONICAL_KIND_WORD[bank]} {literal} "
@@ -1905,7 +1920,7 @@ def _resolve_scoped(state: ConsoleState, target: Target, cond: dict) -> _Resolut
     base = matches[0]
     position = f"{word} {base.split('/')[2]}"
     notes.append(watch_note(Diagnostic.audit(
-        rule_id, Severity.INFO, "watch", description,
+        rule_id, Severity.NOTE, "watch", description,
         f"{shown} resolved to {position} at Start; a rename or move after Start is not "
         f"followed until Watch restarts.",
         (f"{base}/name",),
@@ -1970,7 +1985,7 @@ def _make_check(cond: dict) -> Callable[[ConsoleState], list[Finding]]:
         notes: list[Finding] = []
         if active_note:
             notes.append(watch_note(Diagnostic.audit(
-                rule_id, Severity.INFO, "watch", description,
+                rule_id, Severity.NOTE, "watch", description,
                 f"{cond['channel'].strip()!r}: {active_note} (condition {cond['id']!r}).", (),
             ), "Read as written", f"{cond['channel'].strip()} \u2192 {target.canonical}"))
         if target.is_scoped:
@@ -1994,7 +2009,7 @@ def _make_check(cond: dict) -> Callable[[ConsoleState], list[Finding]]:
         note = main_default_note(target)
         if note:
             findings.append(watch_note(Diagnostic.audit(
-                rule_id, Severity.INFO, "watch", description,
+                rule_id, Severity.NOTE, "watch", description,
                 f"{note} (condition {cond['id']!r}).", ("/main/1/name",)),
                 "Read as written", f"{target.text.strip()} \u2192 MAIN 1"))
         # The position form wins over a strip that happens to
@@ -2002,7 +2017,7 @@ def _make_check(cond: dict) -> Callable[[ConsoleState], list[Finding]]:
         # something other than what the engineer may have meant.
         for base in _name_overlaps(state, target):
             findings.append(watch_note(Diagnostic.audit(
-                rule_id, Severity.INFO, "watch", description,
+                rule_id, Severity.NOTE, "watch", description,
                 f"{channel_name!r} is read as the position {target.canonical}, not as the "
                 f"strip named {state.name(base)!r} at {base} -- a target that parses as a "
                 f"position, range or ALL form is that form. Rename the strip, or the "

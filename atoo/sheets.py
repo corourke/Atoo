@@ -43,7 +43,7 @@ import re
 from dataclasses import dataclass, field
 
 from atoo import console_facts as facts
-from atoo import plan_compat
+from atoo import plan_outputs
 from atoo.input_list import (InputListError, InputRow, format_socket, parse_input_list,
                              parse_socket_spec, rows_feeding)
 from atoo.plan_schema import BUS_ROLES, OUTPUT_ROLES
@@ -51,13 +51,12 @@ from atoo.plan_schema import BUS_ROLES, OUTPUT_ROLES
 INPUT_SHEET = "input.csv"
 BUS_SHEET = "busses.csv"
 
-#: `busses.csv`'s columns, in the spec's order (section 1).
+#: `busses.csv`'s columns, in the spec's order (section 1): the one
+#: definition. A capture writes them, the page's Busses and
+#: Mains and Matrix tables show them from the `columns` the server sends, and
+#: `tests/test_sheet_columns_docs.py` holds the docs' tables to them.
 BUS_COLUMNS = ("bus", "name", "role", "width", "sources", "tap", "outputs", "fx", "preset",
                "dca", "mute_group", "label", "notes")
-#: The columns a row of the Busses or Outputs table shows; the rest fold open
-#: under it (the desk sheets' mockup, revision 3).
-BUS_ROW_COLUMNS = ("name", "role", "width", "sources", "tap", "outputs")
-BUS_DETAIL_COLUMNS = ("fx", "preset", "dca", "mute_group", "label", "notes")
 
 _LABEL = re.compile(r"^\s*(?P<kind>bus|main|matrix|mtx|mx)\s*(?P<n>\d+)?\s*$", re.IGNORECASE)
 _KIND = {"bus": "bus", "main": "main", "matrix": "matrix", "mtx": "matrix", "mx": "matrix"}
@@ -109,6 +108,11 @@ class Result:
     #: (category, notes, preset, order): only a rebuild reads them, so the
     #: plan stays Stale for them.
     uncarried: list[str] = field(default_factory=list)
+    #: The rows a Save edited: `(collection, key, sheet, row,
+    #: [cells])`, a channel keyed by its strip (`ch:12`) and a bus, Main or
+    #: Matrix by its name. A Save writes them to `meta.sheet_edits`, and they
+    #: are saved, not built, until Build Changes works them.
+    edited: list = field(default_factory=list)
     #: How a renamed object is written in the sheet's `sources` cells, when
     #: its new name alone would read as a channel (`Bus 4`).
     spelled: dict[str, str] = field(default_factory=dict)
@@ -251,17 +255,79 @@ def _bus_destinations(entry: dict) -> list[dict]:
     return [single] if isinstance(single, dict) else []
 
 
+# A channel is the strip it is on, never its name: a desk may give two strips
+# one name, and a captured plan keeps both. A sheet spells a
+# channel by its name, by its input name where the name repeats (as Capture
+# writes `busses.csv`), or by its strip (`CH 2`).
+
+_STRIP_LABEL = re.compile(r"^(?P<bank>ch|aux)\s*0*(?P<n>\d+)$")
+
+
+def _strip_key(ch: dict) -> str:
+    """A channel's key in the sheet's sources: its bank and number."""
+    return f"{ch.get('bank') or 'ch'}:{ch.get('channel')}"
+
+
+def _plan_channels(plan: dict) -> list[dict]:
+    return [ch for ch in plan.get("channels") or [] if isinstance(ch, dict)]
+
+
+def _channels_named(channels: list[dict], wanted: str) -> list[dict]:
+    """The channels a folded name in a `sources` cell means: the one of
+    that name, or of that input name; of two of one name, the one whose
+    input it also names, else both; or the strip it spells (`CH 2`)."""
+    def inputs(ch):
+        source = ch.get("source") or {}
+        return (_norm(source.get("input")), _norm(source.get("pair_input")))
+
+    by_name = [ch for ch in channels if _norm(ch.get("name")) == wanted]
+    if len(by_name) > 1:
+        by_input = [ch for ch in by_name if wanted in inputs(ch)]
+        return by_input if len(by_input) == 1 else by_name
+    if by_name:
+        return by_name
+    by_input = [ch for ch in channels if wanted in inputs(ch)]
+    if by_input:
+        return by_input[:1]
+    m = _STRIP_LABEL.match(wanted)
+    if m:
+        return [ch for ch in channels if (ch.get("bank") or "ch") == m.group("bank")
+                and ch.get("channel") == int(m.group("n"))][:1]
+    return []
+
+
+def channel_spellings(plan: dict) -> dict[str, str]:
+    """How a `sources` cell spells each channel, by `_strip_key`: its name
+    when no other channel has it, else its input name when that names it
+    alone, else its strip (`CH 2`). Each reads back as that one channel."""
+    channels = _plan_channels(plan)
+    out = {}
+    for ch in channels:
+        key = _strip_key(ch)
+        source = ch.get("source") or {}
+        label = _chan_label(ch.get("bank") or "ch", ch.get("channel"))
+        out[key] = next((c for c in (ch.get("name"), source.get("input"), label)
+                         if c and [_strip_key(x) for x in _channels_named(channels, _norm(c))]
+                         == [key]), label)
+    return out
+
+
+def _spell(spellings: dict[str, str], kind: str, key) -> str:
+    return spellings.get(key, str(key)) if kind == "channel" else str(key)
+
+
 def _feeds(plan: dict, kind: str, key: str, index: int) -> list[tuple[str, str, "str | None"]]:
     """What feeds one bus, Main or Matrix: `[(source kind, source key,
-    tap)]`, channels first, then buses, then Mains."""
+    tap)]`, channels first, then buses, then Mains. A channel's key is its
+    strip (`_strip_key`)."""
     found: list[tuple[str, str, "str | None"]] = []
-    channels = [ch for ch in plan.get("channels") or [] if isinstance(ch, dict)]
+    channels = _plan_channels(plan)
     busses = plan.get("busses") or {}
     if kind == "bus":
         for ch in channels:
             for send in ch.get("bus_sends") or []:
                 if isinstance(send, dict) and send.get("bus") == key:
-                    found.append(("channel", ch.get("name"), send.get("mode")))
+                    found.append(("channel", _strip_key(ch), send.get("mode")))
         for other, entry in busses.items():
             for send in (entry.get("bus_sends") or []) if isinstance(entry, dict) else []:
                 if isinstance(send, dict) and send.get("bus") == key:
@@ -269,21 +335,30 @@ def _feeds(plan: dict, kind: str, key: str, index: int) -> list[tuple[str, str, 
     elif kind == "main":
         for ch in channels:
             if any(isinstance(r, dict) and r.get("index") == index for r in ch.get("main_routes") or []):
-                found.append(("channel", ch.get("name"), None))
+                found.append(("channel", _strip_key(ch), None))
         for other, entry in busses.items():
             if isinstance(entry, dict) and any(d.get("type") == "main" and d.get("index", 1) == index
                                                for d in _bus_destinations(entry)):
                 found.append(("bus", other, None))
     else:
+        # `plan_outputs.matrix_feeds` names a channel by its name; here it is
+        # its strip, in the same plan order.
         order = {"channel": 0, "bus": 1, "main": 2}
-        found = sorted(plan_compat.matrix_feeds(plan).get(key, []), key=lambda f: order[f[0]])
+        found = [(k, n, t) for k, n, t in plan_outputs.matrix_feeds(plan).get(key, [])
+                 if k != "channel"]
+        found += [("channel", _strip_key(ch), send.get("mode")) for ch in channels
+                  for send in ch.get("matrix_sends") or []
+                  if isinstance(send, dict) and send.get("matrix") == key]
+        found = sorted(found, key=lambda f: order[f[0]])
     return found
 
 
-def _sources_cells(found) -> tuple[str, str]:
+def _sources_cells(found, spellings: "dict[str, str] | None" = None) -> tuple[str, str]:
+    spellings = spellings or {}
     taps = [t for _k, _n, t in found if t]
     common = max(sorted(set(taps)), key=taps.count) if taps else ""
-    cells = [name if (t is None or t == common) else f"{name} ({t})" for _k, name, t in found]
+    cells = [_spell(spellings, k, name) if (t is None or t == common)
+             else f"{_spell(spellings, k, name)} ({t})" for k, name, t in found]
     return ";".join(str(c) for c in cells), common
 
 
@@ -292,9 +367,9 @@ def _outputs_of(kind: str, entry: dict) -> list[dict]:
         out = []
         for d in _bus_destinations(entry):
             if d.get("type") == "dedicated_output":
-                out.extend(plan_compat.output_patches(d))
+                out.extend(plan_outputs.output_patches(d))
         return out
-    return plan_compat.output_patches(entry)
+    return plan_outputs.output_patches(entry)
 
 
 def bus_rows_from_plan(plan: dict) -> list[dict]:
@@ -306,8 +381,9 @@ def bus_rows_from_plan(plan: dict) -> list[dict]:
     from atoo import bus_presets
 
     rows = []
+    spellings = channel_spellings(plan)
     for kind, index, key, entry in _objects(plan):
-        sources, tap = _sources_cells(_feeds(plan, kind, key, index))
+        sources, tap = _sources_cells(_feeds(plan, kind, key, index), spellings)
         mono = entry.get("mono")
         inserts = [i for i in bus_presets.strip_inserts(entry) if i.get("model")]
         rows.append({
@@ -410,7 +486,8 @@ class _Names:
                  sheet_names: "set[str] | None" = None):
         self.plan = plan
         self.renamed = {_norm(k): v for k, v in renamed.items()}
-        self.channels = [ch for ch in plan.get("channels") or [] if isinstance(ch, dict)]
+        self.channels = _plan_channels(plan)
+        #: Input-list categories by `_strip_key` (`categories_by_channel`).
         self.categories = categories
         #: In a build, the names the sheet's own rows give (folded): such a
         #: name is the sheet's bus, Main or Matrix, never a channel the model
@@ -420,7 +497,7 @@ class _Names:
 
     def resolve(self, name: str, notes: "list[str] | None" = None) -> "list[tuple[str, str]] | None":
         if name.strip() == "*":
-            return [("channel", ch.get("name")) for ch in self.channels]
+            return [("channel", _strip_key(ch)) for ch in self.channels]
         # In a build the old names are the model's, which the sheet never
         # knew: a cell naming one means the channel or category of that name.
         renamed = None if self.sheet_names is not None else self.renamed.get(_norm(name))
@@ -432,11 +509,16 @@ class _Names:
             return objects[:1]
         if objects and self.sheet_names is not None and wanted in self.sheet_names:
             return objects[:1]
-        channel = next((ch for ch in self.channels if _norm(ch.get("name")) == wanted), None) \
-            or next((ch for ch in self.channels
-                     if wanted in (_norm((ch.get("source") or {}).get("input")),
-                                   _norm((ch.get("source") or {}).get("pair_input")))), None)
-        if channel is not None:
+        found = _channels_named(self.channels, wanted)
+        if found:
+            if len(found) > 1 and notes is not None:
+                strips = ", ".join(_chan_label(ch.get("bank") or "ch", ch.get("channel"))
+                                   for ch in found)
+                line = (f"{name!r} names {len(found)} channels ({strips}); in a sources cell "
+                        "it is read as all of them. Write a channel's input name, or its "
+                        "strip (CH 2), for one of them.")
+                if line not in notes:
+                    notes.append(line)
             if objects and notes is not None:
                 kind, key = objects[0]
                 index = (_find_key(self.plan, key) or (kind, 0))[1]
@@ -445,11 +527,11 @@ class _Names:
                         "for the other.")
                 if line not in notes:
                     notes.append(line)
-            return [("channel", channel.get("name"))]
+            return [("channel", _strip_key(ch)) for ch in found]
         if objects:
             return objects[:1]
-        members = [("channel", ch.get("name")) for ch in self.channels
-                   if _norm(self.categories.get(ch.get("name"), "")) == wanted]
+        members = [("channel", _strip_key(ch)) for ch in self.channels
+                   if _norm(self.categories.get(_strip_key(ch), "")) == wanted]
         return members or None
 
 
@@ -547,8 +629,9 @@ def _list_group_names(plan: dict, section: str, names: list[str], result: Result
 def _set_feeds(plan: dict, kind: str, key: str, index: int,
                wanted: dict[tuple[str, str], "str | None"]) -> None:
     """Make exactly `wanted` (`{(source kind, source key): tap}`) feed this
-    object, on each source, leaving every other send as it is."""
-    channels = {ch.get("name"): ch for ch in plan.get("channels") or [] if isinstance(ch, dict)}
+    object, on each source, leaving every other send as it is. A channel is
+    its strip (`_strip_key`)."""
+    channels = {_strip_key(ch): ch for ch in _plan_channels(plan)}
     busses = plan.get("busses") or {}
     outputs = plan.get("outputs") or {}
     if kind == "bus":
@@ -724,7 +807,7 @@ def overlay_busses(plan: dict, rows: list[dict], *, categories: "dict[str, str] 
             if name and entry.get("name_on") == "none":
                 entry["name_on"] = "strip"
             continue
-        if len(name) > 16:
+        if len(name) > facts.NAME_MAX_CHARS:
             result.refusals.append(Refusal(BUS_SHEET, label, "name", name,
                                            "a desk name is at most 16 characters"))
             continue
@@ -745,6 +828,18 @@ def overlay_busses(plan: dict, rows: list[dict], *, categories: "dict[str, str] 
 
     if result.dropped or any(c.endswith(" added") for c in result.changes):
         result.asked_plan = copy.deepcopy(plan)
+
+    # A row edited, by the sheet as it was: saved, not built.
+    for row, kind, index, label in resolved:
+        was = previous.get((kind, index))
+        if was is None or (row.get("name") or "").strip().upper() == REMOVED:
+            continue
+        cells = [c for c in BUS_COLUMNS if c not in ("bus", "label", "notes")
+                 and (row.get(c) or "").strip() != (was.get(c) or "").strip()]
+        found = _find(plan, kind, index)
+        if cells and found is not None:
+            result.edited.append(("busses" if kind == "bus" else "outputs", found[0], BUS_SHEET,
+                                  label, cells))
 
     sheet_names = None
     if build:
@@ -947,6 +1042,7 @@ def _remove_object(plan: dict, kind: str, index: int, key: str, label: str,
     entry = (plan.get("busses") if kind == "bus" else plan.get("outputs"))[key]
     name = f"{label} {key!r}" if key != label else label
     feeds = _feeds(plan, kind, key, index)
+    spellings = channel_spellings(plan)
     sockets = [format_output(p.get("group"), n) for p in _outputs_of(kind, entry)
                for n in p.get("sockets") or [] if isinstance(n, int)]
     _set_feeds(plan, kind, key, index, {})
@@ -974,7 +1070,7 @@ def _remove_object(plan: dict, kind: str, index: int, key: str, label: str,
     said = f"{name} is removed, as {BUS_SHEET} says ({REMOVED}): it is returned to free"
     if feeds:
         one = len(feeds) == 1
-        said += "; " + ", ".join(str(n) for _k, n, _t in feeds) + (
+        said += "; " + ", ".join(_spell(spellings, k, n) for k, n, _t in feeds) + (
             (" no longer sends to it" if one else " no longer send to it") if kind != "main"
             else (" is no longer routed to it" if one else " are no longer routed to it"))
     if cleared:
@@ -1119,14 +1215,16 @@ def _overlay_sources(plan, kind, index, key, label, row, now, names: _Names,
             wanted[hit] = current[hit]
         elif tap is None and kind != "main":
             wanted[hit] = "post"
-            decided.append(hit[1])
+            decided.append(_spell(channel_spellings(plan), *hit))
     if wanted == current or (set(wanted) == set(current) and all(
             wanted[h] == current[h] or wanted[h] is None for h in wanted)):
         return
+    spellings = channel_spellings(plan)
     _set_feeds(plan, kind, key, index, wanted)
-    added = [n for (k, n) in wanted if (k, n) not in current]
-    removed = [n for (k, n) in current if (k, n) not in wanted]
-    retapped = [n for (k, n) in wanted if (k, n) in current and wanted[(k, n)] != current[(k, n)]]
+    added = [_spell(spellings, k, n) for (k, n) in wanted if (k, n) not in current]
+    removed = [_spell(spellings, k, n) for (k, n) in current if (k, n) not in wanted]
+    retapped = [_spell(spellings, k, n) for (k, n) in wanted
+                if (k, n) in current and wanted[(k, n)] != current[(k, n)]]
     bits = []
     if added:
         bits.append("from " + ", ".join(added))
@@ -1210,6 +1308,10 @@ def overlay_inputs(plan: dict, before_text: str, after_text: str,
                 _drop_input(plan, ch, position, old, result, removed_channels)
                 continue
             _edit_input(plan, ch, position, old, new, n, result)
+            cells = [c for c in _EDITED_INPUT_CELLS if getattr(old, c) != getattr(new, c)]
+            if cells:
+                result.edited.append(("channels", f"{ch.get('bank') or 'ch'}:{ch.get('channel')}",
+                                      INPUT_SHEET, _row_label(new, n), cells))
         elif not new.skipped:
             _add_input(plan, new, n, result)
 
@@ -1250,6 +1352,12 @@ def _drop_input(plan, ch, position, row, result, removed_channels) -> None:
                         "strip unpatched.")
 
 
+#: The input-list cells whose edit makes a row saved, not built: every one a
+#: build reads (notes and order are the engineer's own bookkeeping).
+_EDITED_INPUT_CELLS = ("name", "patch", "unpatched", "channel", "category", "type", "model",
+                       "phantom", "dca", "mute_group", "preset")
+
+
 def _edit_input(plan, ch, position, old: InputRow, new: InputRow, n: int, result: Result) -> None:
     source = ch.setdefault("source", {})
     bank = ch.get("bank") or "ch"
@@ -1264,7 +1372,20 @@ def _edit_input(plan, ch, position, old: InputRow, new: InputRow, n: int, result
         else:
             source["pair_input"] = new.name
         result.changes.append(f"{label} input {old.name!r} renamed {new.name!r}")
+    if new.unpatched and not old.unpatched:
+        # `OFF`: the engineer took the channel's patch
+        # away, so the channel is patched from nothing, and Apply sets its
+        # input to OFF. A blank cell is not this: it leaves it to the plan.
+        was = ch.get("patch") or {}
+        was_words = (", ".join(format_socket(was.get("group"), n) for n in was.get("sockets") or [])
+                     if isinstance(was, dict) and was.get("group") else "nothing")
+        ch["patch"] = None
+        source["unpatched"] = INPUT_SHEET
+        result.changes.append(f"{label} unpatched (was {was_words})")
+        result.notes.append(f"{label} {ch.get('name')!r} is unpatched (was {was_words}): "
+                            f"{INPUT_SHEET} says OFF. Apply sets its input to OFF.")
     if new.patch and new.patch != old.patch:
+        source.pop("unpatched", None)
         parsed = parse_socket_spec(new.patch)
         if parsed is None:
             result.refusals.append(Refusal(INPUT_SHEET, where, "patch", new.patch,
@@ -1272,7 +1393,9 @@ def _edit_input(plan, ch, position, old: InputRow, new: InputRow, n: int, result
                                            "LCL 3 or AES50-A 12"))
         else:
             group, number = parsed
-            patch = ch.setdefault("patch", {"group": group, "sockets": [], "stated": True})
+            if not isinstance(ch.get("patch"), dict):
+                ch["patch"] = {"group": group, "sockets": [], "stated": True}
+            patch = ch["patch"]
             sockets = list(patch.get("sockets") or [])
             while len(sockets) <= position:
                 sockets.append(number)
@@ -1312,13 +1435,15 @@ def _edit_input(plan, ch, position, old: InputRow, new: InputRow, n: int, result
     if new.category != old.category:
         result.uncarried.append(f"{where} category")
         result.notes.append(f"{INPUT_SHEET}, {where}, category {new.category!r}: the plan has no "
-                            "category of its own; the next build reads it (color, DCAs by the "
-                            "conventions).")
+                            "category of its own, so this row is saved, not built: Build Changes "
+                            "gives it what your conventions say for that category (color, DCAs, "
+                            "sends), or the next rebuild does.")
     if new.preset != old.preset:
         result.uncarried.append(f"{where} preset")
         result.notes.append(f"{INPUT_SHEET}, {where}, preset {new.preset!r}: a preset's values come "
-                            "from the preset library at the next build, so the plan keeps "
-                            "its current one until then.")
+                            "from the preset library, so this row is saved, not built: Build "
+                            "Changes or the next rebuild expands it, and the plan keeps its "
+                            "current one until then.")
     if new.notes != old.notes:
         result.uncarried.append(f"{where} notes")
     if new.order != old.order and not (new.skipped or old.skipped):
@@ -1358,7 +1483,8 @@ def _add_input(plan: dict, new: InputRow, n: int, result: Result) -> None:
     ch = {
         "channel": number, "bank": bank, "name": new.name,
         "source": {"input": new.name, "type": new.type, "model": new.model or None,
-                   "stereo": False, "phantom": new.phantom},
+                   "stereo": False, "phantom": new.phantom,
+                   **({"unpatched": INPUT_SHEET} if new.unpatched else {})},
         "patch": ({"group": parsed[0], "sockets": [parsed[1]], "stated": True} if parsed
                   else None),
         "processing": {"hpf_hz": None, "preset": None},
@@ -1374,14 +1500,17 @@ def _add_input(plan: dict, new: InputRow, n: int, result: Result) -> None:
     plan.setdefault("channels", []).append(ch)
     plan["channels"].sort(key=lambda c: ((c.get("bank") or "ch") != "ch", c.get("channel") or 0))
     result.changes.append(f"{_chan_label(bank, number)} {new.name!r} added")
-    if parsed is None:
+    if new.unpatched:
+        result.notes.append(f"{new.name!r} is on {_chan_label(bank, number)}, unpatched: "
+                            f"{INPUT_SHEET} says OFF. Apply sets its input to OFF.")
+    elif parsed is None:
         result.notes.append(f"{new.name!r} is on {_chan_label(bank, number)} with no patch: the "
                             "next build patches it, or fill its patch cell.")
 
 
 def categories_by_channel(plan: dict, input_text: str) -> dict[str, str]:
-    """Each plan channel's input-list category, by channel name, for a
-    `sources` cell that names a category."""
+    """Each plan channel's input-list category, by its strip
+    (`_strip_key`), for a `sources` cell that names a category."""
     try:
         rows = parse_input_list(input_text)
     except InputListError:
@@ -1390,7 +1519,7 @@ def categories_by_channel(plan: dict, input_text: str) -> dict[str, str]:
     for ch in plan.get("channels") or []:
         fed = rows_feeding(ch, rows) if isinstance(ch, dict) else []
         if fed:
-            out[ch.get("name")] = fed[0].category
+            out[_strip_key(ch)] = fed[0].category
     return out
 
 

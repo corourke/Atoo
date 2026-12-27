@@ -61,9 +61,8 @@ def served(show, home, demo_copy):
 def test_the_plan_tables_tags_are_the_neutral_property_tag(client):
     js = client.get("/static/setup.js").text
     css = client.get("/static/styles.css").text
-    assert '<span class="prop ct-st"' in js
-    assert '<span class="prop" title="Phantom power (48V) on' in js
-    assert '<span class="meta ct-desk-name"' in js
+    # The ST, 48V and desk-name tags as drawn: test_channel_table_dom.py.
+    assert "prop ct-st" in js and "meta ct-desk-name" in js
     for retired in (".st-badge", ".phantom-badge"):
         assert retired not in css and retired[1:] not in js, retired
     # Nothing in the table's stylesheet gives them a hue of their own.

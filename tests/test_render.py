@@ -154,7 +154,7 @@ def test_render_shows_a_bus_routing_to_main_and_a_dedicated_output_at_once():
     plan["busses"]["Drums"]["destinations"] = [
         {"type": "main", "index": 1},
         {"type": "dedicated_output", "label": "IEM tap",
-         "socket": {"group": "LCL", "sockets": [21]}, "sockets": [{"group": "LCL", "sockets": [21]}]},
+         "patch": {"group": "LCL", "sockets": [21]}, "patches": [{"group": "LCL", "sockets": [21]}]},
     ]
     text = render_plan(plan, result.warnings)
     assert '-> Main + -> Dedicated output "IEM tap", LCL 21' in text
@@ -164,7 +164,7 @@ def test_render_shows_an_output_fanning_out_to_several_sockets():
     # An earlier change, TOURING_260821_MIX.snap's real finding.
     result = _compile_smallband()
     plan = json.loads(json.dumps(result.plan))
-    plan["outputs"]["Main"]["sockets"] = [
+    plan["outputs"]["Main"]["patches"] = [
         {"group": "USB", "sockets": [47, 48]},
         {"group": "SC", "sockets": [31, 32]},
     ]

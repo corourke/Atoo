@@ -162,7 +162,8 @@ from __future__ import annotations
 import copy
 import re
 
-from atoo import plan_compat
+from atoo import plan_outputs
+from atoo import made_from
 from atoo.diagnostics import Diagnostic, Severity
 from atoo.plan_schema import INFERRED_BY, markable_fields
 
@@ -203,7 +204,7 @@ def _dedicated_sockets(bus: dict) -> list[dict]:
     for dest in _destinations(bus):
         if dest.get("type") != "dedicated_output":
             continue
-        sockets = plan_compat.output_patches(dest)
+        sockets = plan_outputs.output_patches(dest)
         out.extend(s for s in sockets if isinstance(s, dict))
     return out
 
@@ -366,7 +367,7 @@ def needs_deciding(plan: dict) -> bool:
 
 
 #: `meta.made_from` on a plan `atoo capture` wrote.
-CAPTURED_FROM = ("desk", "snap")
+CAPTURED_FROM = made_from.CAPTURED_FROM
 
 
 def plan_states_the_mix(plan: dict) -> bool:
@@ -381,8 +382,7 @@ def plan_states_the_mix(plan: dict) -> bool:
     send level or mode, `apply` writes no fader or mute the plan does not
     state and does no whole-desk reset, and CV017 reports only a mute the
     plan states."""
-    meta = plan.get("meta") if isinstance(plan.get("meta"), dict) else {}
-    return meta.get("made_from") not in CAPTURED_FROM
+    return not made_from.is_captured(plan)
 
 
 def decide_unstated(plan: dict) -> int:
@@ -561,7 +561,7 @@ def stated_socket_phantom(channel: dict) -> list[tuple[int, bool]]:
     unpatched channel. A plan Build writes states the same value on both
     sockets; verify reports one that does not (`pair_phantom_differs`)."""
     source = channel.get("source") or {}
-    sockets = [s for s in ((channel.get("patch") or {}).get("sockets") or [])
+    sockets = [s for s in (channel_patch(channel).get("sockets") or [])
                if isinstance(s, int)]
     first = bool(source.get("phantom"))
     pair = source.get("pair_phantom")
@@ -609,7 +609,7 @@ def channel_jacks(channel: dict, user_jacks: dict[int, tuple[str, int]]) -> list
     its user patch takes (`user_patch_jacks`), so 48V, head-amp gain and the
     input list's stated socket are about LCL 4, not USR 25; a USR
     slot the plan does not define as a user patch stays as it is."""
-    patch = channel.get("patch") or {}
+    patch = channel_patch(channel)
     group = patch.get("group")
     out = []
     for socket in patch.get("sockets") or []:
@@ -627,11 +627,19 @@ def pair_phantom_differs(channel: dict) -> bool:
     return len(stated) >= 2 and len({on for _socket, on in stated}) > 1
 
 
+def channel_patch(channel: dict) -> dict:
+    """The channel's patch, or {} when it has none or a hand-edited plan
+    holds something else there: verify reports that (`patch.missing`), and
+    these readers must not raise first."""
+    patch = channel.get("patch")
+    return patch if isinstance(patch, dict) else {}
+
+
 def pair_phantom_is_inferred(channel: dict) -> bool:
     """True for a stereo pair whose plan states one phantom value for its
     two sockets -- `socket_phantom` then reads it as both sockets'."""
     source = channel.get("source") or {}
-    sockets = (channel.get("patch") or {}).get("sockets") or []
+    sockets = channel_patch(channel).get("sockets") or []
     return (bool(source.get("stereo")) and len(sockets) == 2
             and not isinstance(source.get("pair_phantom"), bool))
 
@@ -676,14 +684,14 @@ def settle_line_gain(channel: dict, *, stated: bool = False) -> str | None:
     from atoo import console_facts as facts
 
     processing = channel.get("processing")
-    group = (channel.get("patch") or {}).get("group")
+    group = channel_patch(channel).get("group")
     gain = processing.get("gain_db") if isinstance(processing, dict) else None
     if (not is_line_source(channel) or group not in facts.PHANTOM_CAPABLE_GROUPS
             or isinstance(gain, bool) or not isinstance(gain, (int, float))
             or gain <= LINE_GAIN_CEILING_DB or stated):
         return None
     processing["gain_db"] = LINE_GAIN_DB
-    sockets = "+".join(str(n) for n in (channel.get("patch") or {}).get("sockets") or [])
+    sockets = "+".join(str(n) for n in channel_patch(channel).get("sockets") or [])
     name = channel.get("name")
     note = (f"head-amp gain {LINE_GAIN_DB:g} dB, chosen because the source is line level "
             f"(the plan had {gain:g} dB)")
@@ -725,14 +733,14 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
         if width is not None and isinstance(bus.get("mono"), bool):
             value = "mono" if bus["mono"] else "stereo"
             out.append(Diagnostic(
-                severity=Severity.INFO, code=CODE_BUS_WIDTH, where=where, source="verify",
+                severity=Severity.NOTE, code=CODE_BUS_WIDTH, where=where, source="verify",
                 message=(f"width set to {value} -- the conventions did not state it; "
                          f"{_decided_by(width)}: {width.get('basis', '')}"),
                 fix=_FIX))
         dest = _marker(bus, "destination")
         if dest is not None and _destinations(bus):
             out.append(Diagnostic(
-                severity=Severity.INFO, code=CODE_BUS_DESTINATION, where=where, source="verify",
+                severity=Severity.NOTE, code=CODE_BUS_DESTINATION, where=where, source="verify",
                 message=(f"routed to {_destination_text(bus)} -- the conventions did not say "
                          f"where this bus goes; {_decided_by(dest)}: {dest.get('basis', '')}"),
                 fix=_FIX))
@@ -742,7 +750,7 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
         if main_index is not None and mains:
             which = " and ".join(f"Main {n}" for n in mains)
             out.append(Diagnostic(
-                severity=Severity.INFO, code=CODE_BUS_MAIN_INDEX, where=where, source="verify",
+                severity=Severity.NOTE, code=CODE_BUS_MAIN_INDEX, where=where, source="verify",
                 message=(f"summed into {which} -- the plan routes this bus to a Main without "
                          f"saying which; {_decided_by(main_index)}: {main_index.get('basis', '')}"),
                 fix=('if that is the wrong Main, name it in the conventions ("FX returns go '
@@ -755,7 +763,7 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
         if index is not None and isinstance(output.get("index"), int):
             strip = "Matrix" if output.get("kind") == "matrix" else "Main"
             out.append(Diagnostic(
-                severity=Severity.INFO, code=CODE_OUTPUT_INDEX, where=f"outputs[{name}]",
+                severity=Severity.NOTE, code=CODE_OUTPUT_INDEX, where=f"outputs[{name}]",
                 source="verify",
                 message=(f"{strip} index set to {output['index']} -- the plan left it out; "
                          f"{_decided_by(index)}: {index.get('basis', '')}"),
@@ -780,7 +788,7 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
             value = ("linked as a stereo pair" if source["stereo"]
                      else "kept mono, not linked to a pair")
             out.append(Diagnostic(
-                severity=Severity.INFO, code=CODE_CHANNEL_STEREO, where=f"channels[{name}]",
+                severity=Severity.NOTE, code=CODE_CHANNEL_STEREO, where=f"channels[{name}]",
                 source="verify",
                 message=(f"{value} -- no convention states it; {_decided_by(stereo)}: "
                          f"{stereo.get('basis', '')}"),
@@ -803,7 +811,7 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
         shown = ", ".join(one_phantom[:6]) + (
             f" and {len(one_phantom) - 6} more" if len(one_phantom) > 6 else "")
         out.append(Diagnostic(
-            severity=Severity.INFO, code=CODE_PAIR_PHANTOM, where="channels", source="verify",
+            severity=Severity.NOTE, code=CODE_PAIR_PHANTOM, where="channels", source="verify",
             message=(f"48V on both sockets of {len(one_phantom)} stereo channel(s) ({shown}) -- "
                      "the plan states one phantom value for each pair, so the second socket "
                      "takes the first's"),
@@ -813,14 +821,14 @@ def inferred_diagnostics(plan: dict) -> list[Diagnostic]:
     for (bus, mode, basis, decided_by), channels in sends.items():
         shown = ", ".join(channels[:6]) + (f" and {len(channels) - 6} more" if len(channels) > 6 else "")
         out.append(Diagnostic(
-            severity=Severity.INFO, code=CODE_SEND_MODE, where=f"busses[{bus}]", source="verify",
+            severity=Severity.NOTE, code=CODE_SEND_MODE, where=f"busses[{bus}]", source="verify",
             message=(f"sends into {bus} set {mode}-fader on {len(channels)} channel(s) ({shown}) "
                      f"-- the conventions did not say pre or post; {decided_by}: {basis}"),
             fix=_FIX))
     for (bus, level, basis, decided_by), channels in levels.items():
         shown = ", ".join(channels[:6]) + (f" and {len(channels) - 6} more" if len(channels) > 6 else "")
         out.append(Diagnostic(
-            severity=Severity.INFO, code=CODE_SEND_LEVEL, where=f"busses[{bus}]", source="verify",
+            severity=Severity.NOTE, code=CODE_SEND_LEVEL, where=f"busses[{bus}]", source="verify",
             message=(f"sends into {bus} set to {level:g} dB on {len(channels)} channel(s) ({shown}) "
                      f"-- the plan states no level for them; {decided_by}: {basis}"),
             fix=('if they should start lower, state the level in your conventions ("sends to '

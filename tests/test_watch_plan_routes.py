@@ -129,7 +129,7 @@ def test_a_monitor_send_flipped_post_fader_is_a_warning():
     kick, entry = _index("Kick")
     mon1 = PLAN["busses"]["MON1"]["index"]
     [finding] = _found(_state(**{f"{kick}/send/{mon1}/mode": "POST"}), "CV006")
-    assert finding.severity == Severity.WARNING
+    assert finding.severity == Severity.INFO
     assert finding.addresses == (f"{kick}/send/{mon1}/mode",)
     assert "plan says send to MON1 mode is 'pre' (PRE), live console reads POST" in finding.message
     assert finding.message.startswith('CH 1 "Kick":')
@@ -200,7 +200,7 @@ def test_a_listed_main_route_switched_off_is_cv007_when_the_strip_still_reaches_
 def test_an_unlisted_main_reading_on_is_cv007():
     kick, _ = _index("Kick")
     [finding] = _found(_state(**{f"{kick}/main/1/on": 1}), "CV007")
-    assert finding.severity == Severity.WARNING
+    assert finding.severity == Severity.INFO
     assert "plan lists no direct route from this channel to Main 1, live console reads on" in finding.message
     assert finding.addresses == (f"{kick}/main/1/on",)
 

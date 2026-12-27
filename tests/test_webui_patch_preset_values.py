@@ -137,7 +137,7 @@ def _drive(tmp_path, monkeypatch, change_set, text, theme="dark"):
                 page.click("#nav-apply")
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", text)
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_function(
                     "document.getElementById('patch-timing').innerText.includes('Timing')"
                     " || document.querySelector('.amend-change-kind') !== null",
@@ -156,8 +156,10 @@ def test_the_patch_page_shows_a_rename_of_a_preset_channel_as_an_edit(
         tmp_path, monkeypatch, desk):
     kinds, body = _drive(tmp_path, monkeypatch,
                          _change_set(_modify("Snare", {"name": "Test Vox"})), RENAME)
-    assert "Edited: named fields only" in kinds
-    assert not any(k.startswith("Refused") for k in kinds)
+    # The review is the change in words: no "Edited" row
+    # heading, nothing refused, and the new name under "Changes, old -> new".
+    assert not kinds
+    assert "Changes, old \u2192 new" in body and "channel 'Snare': name Snare -> Test Vox" in body
     assert "not a field this format has" not in body
 
 
@@ -197,7 +199,7 @@ def test_the_patch_page_shows_which_atoo_ran_when_a_compile_fails(tmp_path, monk
                 page.click("#nav-apply")
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", "add a thing")
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_function(
                     "document.getElementById('apply-run-state').textContent.includes('Failed')",
                     timeout=60000)

@@ -31,7 +31,7 @@ from test_patch import horns_change_set
 
 def _list_text(*, extra: tuple[str, ...] = (), patches: dict | None = None) -> str:
     """An input list for the applied show: one row per channel's input."""
-    lines = ["socket,name,category,type,model,phantom,notes"]
+    lines = ["patch,name,category,type,model,phantom,notes"]
     for ch in applied_plan()["channels"]:
         source = ch["source"]
         socket = ""
@@ -89,7 +89,7 @@ def test_a_show_with_an_input_list_has_no_not_checked_warning_and_says_what_was_
     assert info.startswith("input.csv: 19 of its 19 row(s) are used by the changed plan")
     assert "3 channel(s) of the changed plan are not on it (Trumpet, Trombone, T.Sax)" in info
     assert "taken as they stand, not called invented" in info and info in review["infos"]
-    assert f"INFO {info}" in said
+    assert f"NOTE {info}" in said
 
 
 def test_a_show_with_no_input_list_still_gets_the_warning(tmp_path, desk, monkeypatch, capsys):

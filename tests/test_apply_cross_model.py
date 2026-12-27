@@ -147,14 +147,14 @@ def test_a_compact_plan_applies_to_a_rack_and_says_so(tmp_path, desk, verified_a
 
     assert code == 0
     assert _writes(desk) > 0
-    assert "INFO: This plan is for a WING Compact, but 198.51.100.6 is a WING Rack" in err
+    assert "NOTE: This plan is for a WING Compact, but 198.51.100.6 is a WING Rack" in err
     assert "Every socket the plan patches exists on this desk" in err
     assert "pre-flight verify re-run against wing-rack" in err
     # The pre-flight gate checked what is actually being written to.
     assert verified_against[-1] == "wing-rack"
     recorded = json.loads(journal.read_text())
     assert recorded["model_check"]["outcome"] == CROSS_MODEL
-    assert recorded["model_check"]["severity"] == "info"
+    assert recorded["model_check"]["severity"] == "note"
     assert recorded["desk"]["model"] == "wing-rack"
 
 
@@ -269,7 +269,7 @@ def test_a_full_size_plan_on_aux_is_refused_by_a_rack_naming_every_socket(
     desk.identity_args = [RACK_ID]
     plan = _with_input(_plan(), "AUX", 1)
     plan["meta"]["console_model"] = "wing-full"
-    plan["outputs"]["Matrix 1"]["socket"] = {"group": "AUX", "sockets": [1, 2], "stated": True}
+    plan["outputs"]["Matrix 1"]["patch"] = {"group": "AUX", "sockets": [1, 2], "stated": True}
     code, _ = _apply(tmp_path, plan, "--confirm")
     err = capsys.readouterr().err
 
@@ -288,7 +288,7 @@ def test_the_missing_socket_walk_covers_every_place_a_plan_names_one():
     plan = _with_input(_plan(), "LCL", 20)
     plan = _with_input(plan, "CRD", 1, index=1)
     plan["user_sources"] = [{"slot": 30, "source": {"group": "LCL", "index": 12}}]
-    plan["outputs"]["Matrix 1"]["socket"] = {"group": "LCL", "sockets": [7, 8]}
+    plan["outputs"]["Matrix 1"]["patch"] = {"group": "LCL", "sockets": [7, 8]}
     missing = sockets_missing_on_model(plan, "wing-full")
     assert missing == [
         "LCL 20 (input) -- channel 'Kick'; LCL inputs are 1..8 on a WING (full-size console)",
@@ -300,7 +300,7 @@ def test_the_missing_socket_walk_covers_every_place_a_plan_names_one():
     busses = copy.deepcopy(plan.get("busses") or {})
     name = next(iter(busses))
     busses[name]["destinations"] = [{"type": "dedicated_output",
-                                     "socket": {"group": "LCL", "sockets": [9]}}]
+                                     "patch": {"group": "LCL", "sockets": [9]}}]
     plan["busses"] = busses
     assert "LCL 9 (output) -- LCL outputs are 1..8 on a WING Rack (19\", 4U)" in \
         sockets_missing_on_model(plan, "wing-rack")
@@ -411,6 +411,7 @@ def test_a_missing_socket_is_the_only_refusal():
     check = check_desk_model(_with_input(_plan(), "LCL", 20), "wing-compact", [FULL_ID],
                              "198.51.100.7")
     assert check.outcome == SOCKETS_MISSING and check.refuses
+    assert (check.severity, check.code) == ("error", "apply.socket-missing-on-desk")
     assert check.verify_against is None
     assert check.missing == ["LCL 20 (input) -- channel 'Kick'; LCL inputs are 1..8 on a "
                              "WING (full-size console)"]

@@ -1,4 +1,4 @@
-socket,name,category,type,model,phantom,notes
+patch,name,category,type,model,phantom,notes
 ,Kick,drums,Mic,Beta 52,FALSE,
 ,Snare,drums,Mic,SM57,FALSE,
 ,Overheads,drums,Mic,SM81,TRUE,

@@ -50,12 +50,12 @@ CONDITION = _finding("warning", "WATCH:vox-fader", 'BUS 5 "Drums"', "No mix or F
 def test_a_built_in_claim_is_sentence_cased_in_watch_only(assets):
     js = assets["js"]
     assert "claim: sentenceCase(f.title)" in js
-    assert "escapeHtml(sentenceCase(g.title))" in js
+    assert '" ", sentenceCase(g.title), ": ", g.detail' in js
     case = _fn(js, "function sentenceCase(title)")
     # The first word keeps its capital; an acronym or a word with a digit stays.
     assert "at === 0 || word === word.toUpperCase()" in case
     # The verdict line and the table agree: strip, a colon, the claim.
-    assert "line = joinWhere(parts.where, parts.claim);" in _fn(js, "function renderVerdict(worst)")
+    assert "line = joinWhere(parts.where, parts.claim);" in _fn(js, "function renderVerdict(worst, counts)")
     assert 'where + ": " + claim' in _fn(js, "function joinWhere(where, claim)")
     # The catalogue's own titles are unchanged: Watch's copy is not theirs.
     from atoo import audit

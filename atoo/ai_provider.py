@@ -21,13 +21,16 @@ were for.
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
+import math
 import os
 import re
 import socket
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from typing import ClassVar, Mapping, Protocol
@@ -193,14 +196,21 @@ class AIProviderError(RuntimeError):
 AI_NOT_RESPONDING = "The AI isn't responding."
 
 
+def redact(text: str, *secrets: str) -> str:
+    """`text` with every key in `secrets` blanked: a host may echo the key
+    it was sent back in an error body, and that body is printed and kept in
+    the build log."""
+    for secret in secrets:
+        if secret and len(secret) >= 8:
+            text = text.replace(secret, "[key hidden]")
+    return text
+
+
 def not_responding(reason: str, *secrets: str) -> str:
     """`AI_NOT_RESPONDING`, then `reason` -- the provider's own words, the
     status, the connection error -- on its own line. A key the provider
     echoed back is blanked: it is never shown."""
-    for secret in secrets:
-        if secret and len(secret) >= 8:
-            reason = reason.replace(secret, "[key hidden]")
-    return f"{AI_NOT_RESPONDING}\n  Reason: {reason.strip()}"
+    return f"{AI_NOT_RESPONDING}\n  Reason: {redact(reason, *secrets).strip()}"
 
 
 # ---------------------------------------------------------------------------
@@ -266,9 +276,82 @@ class _StopHTTPSHandler(urllib.request.HTTPSHandler):
         return super().do_open(_tracked(http_class, self._stop, self._conns), req, **kwargs)
 
 
+#: The answers worth asking once more for, before a reply has begun: a host that is down or overloaded (Anthropic's 529), and too many
+#: requests -- a 429 only when it says when to come back (Retry-After). A 429
+#: without one is a spend cap or a used-up quota, which waiting does not
+#: clear. Never any other 4xx: those say the request itself is wrong.
+_TRANSIENT_STATUS = frozenset({429, 500, 502, 503, 504, 529})
+
+
+def _transient(exc: urllib.error.HTTPError) -> bool:
+    if exc.code not in _TRANSIENT_STATUS:
+        return False
+    if exc.code == 429:
+        headers = getattr(exc, "headers", None)
+        return headers is not None and headers.get("retry-after") is not None
+    return True
+#: How long to wait before the one retry, in seconds: the host's Retry-After,
+#: held between these two, or RETRY_DELAY when it gives none.
+RETRY_DELAY_MIN, RETRY_DELAY, RETRY_DELAY_MAX = 5.0, 10.0, 20.0
+#: How the wait is slept with no stop signal; a test replaces it.
+_retry_sleep = time.sleep
+
+
+def _retry_delay(exc: BaseException) -> float:
+    headers = getattr(exc, "headers", None)
+    raw = headers.get("retry-after") if headers is not None else None
+    try:
+        asked = float(raw) if raw is not None else RETRY_DELAY
+    except (TypeError, ValueError):
+        asked = RETRY_DELAY
+    if not math.isfinite(asked):
+        asked = RETRY_DELAY
+    return min(max(asked, RETRY_DELAY_MIN), RETRY_DELAY_MAX)
+
+
+def _dropped(exc: BaseException) -> bool:
+    """A connection refused, reset or closed before the reply began -- not a
+    timeout (the host may still be working, and paying for it) and not a name
+    that did not resolve (no internet: asking again does not help)."""
+    reason = getattr(exc, "reason", exc) if isinstance(exc, urllib.error.URLError) else exc
+    return isinstance(reason, ConnectionError)
+
+
+def _first_answer(open_once, req, stop: StopSignal | None, note: bool):
+    """`open_once()` -- the response, once its headers are in -- asked once more
+    when the host answers a transient status or the connection
+    drops before anything of the reply has arrived. Nothing has been streamed
+    at that point, so nothing is lost and nothing is paid for twice. Said at
+    INFO; a stop during the wait ends it."""
+    for attempt in (1, 2):
+        try:
+            return open_once()
+        except urllib.error.HTTPError as exc:
+            if attempt == 2 or not _transient(exc):
+                raise
+            what, delay = f"answered HTTP {exc.code}", _retry_delay(exc)
+            exc.close()
+        except (urllib.error.URLError, ConnectionError, http.client.HTTPException) as exc:
+            if attempt == 2 or not _dropped(exc):
+                raise
+            what, delay = f"dropped the connection ({getattr(exc, 'reason', exc)})", RETRY_DELAY
+        if note:
+            host = urllib.parse.urlsplit(req.full_url).netloc
+            print(f"NOTE {host} {what} before the reply began; asking once more in "
+                  f"{delay:.0f} s", file=sys.stderr, flush=True)
+        if stop is not None:
+            if stop.wait(delay):
+                raise BuildStopped("stopped by you")
+        else:
+            _retry_sleep(delay)
+    raise AssertionError("unreachable")
+
+
 @contextlib.contextmanager
-def _open(req, timeout: float, stop: StopSignal | None):
-    """`urllib.request.urlopen(req)`, stoppable when `stop` is set.
+def _open(req, timeout: float, stop: StopSignal | None, *, note: bool = False):
+    """`urllib.request.urlopen(req)`, stoppable when `stop` is set, and asked
+    once more when it fails before the reply begins (`_first_answer`; `note`
+    says so on stderr).
 
     Under a stop signal, anything that goes wrong after the stop -- an EOF
     that ends the loop early, an IncompleteRead, a reset, an error event
@@ -276,7 +359,9 @@ def _open(req, timeout: float, stop: StopSignal | None):
     A stream that simply ENDS after a stop is one too: what arrived is not
     the answer, and must never be returned as though it were."""
     if stop is None:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        opened = _first_answer(lambda: urllib.request.urlopen(req, timeout=timeout),
+                               req, None, note)
+        with opened as resp:
             yield resp
         return
     conns: list = []
@@ -296,7 +381,8 @@ def _open(req, timeout: float, stop: StopSignal | None):
         with stop.closing(close_all):
             opener = urllib.request.build_opener(_StopHTTPHandler(stop, conns),
                                                  _StopHTTPSHandler(stop, conns))
-            with opener.open(req, timeout=timeout) as resp:
+            opened = _first_answer(lambda: opener.open(req, timeout=timeout), req, stop, note)
+            with opened as resp:
                 responses.append(resp)
                 # A stop that landed between the headers and the line
                 # above found no response to shut: shut it now.
@@ -385,6 +471,27 @@ USD_PER_TICK = 1e-10
 #: The api provider's read timeout: a reasoning model can think for minutes
 #: before its first token. ATOO_AI_TIMEOUT overrides it.
 API_TIMEOUT = 600.0
+#: The Claude provider's: a full plan at high effort is not a fast call.
+CLAUDE_TIMEOUT = 600.0
+#: Ollama's: a local model answers its first token sooner, or not at all.
+OLLAMA_TIMEOUT = 120.0
+
+
+def _timeout(env: Mapping[str, str], default: float) -> float:
+    """ATOO_AI_TIMEOUT, read the same way for every provider:
+    seconds of silence before a call is given up on, more than 0. Unset is
+    `default`. Zero would make the socket non-blocking, which fails at once."""
+    raw = (env.get("ATOO_AI_TIMEOUT") or "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        value = math.nan
+    if not (math.isfinite(value) and value > 0):
+        raise AIProviderError(f"ATOO_AI_TIMEOUT must be a number of seconds more than 0, "
+                              f"got {raw!r}")
+    return value
 #: Lets xAI cache the prompt prefix across calls; a host that does not know
 #: it ignores it. Its value is stable per show (`conv_id_for`), so `build`
 #: and `patch` on one show share the cache.
@@ -730,7 +837,9 @@ class ApiKeyProvider:
                     text = self._request(payload, halt, progress, chunks, usage)
                     break
                 except urllib.error.HTTPError as exc:
-                    detail = exc.read().decode(errors="replace")[:400]
+                    # Blanked before either use: the refused-field note below
+                    # is printed and kept in the build log, as an error is.
+                    detail = redact(exc.read().decode(errors="replace")[:400], self.api_key)
                     field_ = self._refused_field(exc.code, detail, payload)
                     if field_ is None:
                         raise AIProviderError(not_responding(
@@ -753,8 +862,8 @@ class ApiKeyProvider:
             detail = exc.read().decode(errors="replace")[:400]
             raise AIProviderError(not_responding(
                 f"{self.base_url} answered HTTP {exc.code} {detail}", self.api_key)) from exc
-        except (urllib.error.URLError, TimeoutError, OSError, KeyError, IndexError,
-                TypeError, json.JSONDecodeError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException,
+                KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             raise AIProviderError(not_responding(
                 f"the call to {self.base_url} failed: {exc}", self.api_key),
                 partial_text="".join(chunks)) from exc
@@ -768,7 +877,7 @@ class ApiKeyProvider:
 
     def _info(self, message: str) -> None:
         if self.show_progress:
-            print(f"INFO {message}", file=sys.stderr, flush=True)
+            print(f"NOTE {message}", file=sys.stderr, flush=True)
 
     @staticmethod
     def _refused_field(code: int, detail: str, payload: dict) -> str | None:
@@ -816,11 +925,17 @@ class ApiKeyProvider:
         )
         body: list[bytes] = []
         streamed = False
-        with _open(req, self.timeout, halt) as resp:
+        with _open(req, self.timeout, halt, note=self.show_progress) as resp:
             for raw in resp:
                 _check(halt)
                 line = raw.decode("utf-8", "replace").strip()
-                if not streamed and not body and not line:
+                if not streamed and not body and (not line or line.startswith(":")):
+                    # A blank line, or an SSE comment -- the `: keep-alive`
+                    # OpenRouter sends while a model thinks:
+                    # neither says yet whether this is a stream.
+                    continue
+                if not streamed and not body and _SSE_FIELD.match(line):
+                    streamed = True
                     continue
                 if not streamed and (body or not line.startswith("data:")):
                     # Not an event stream: one JSON body (a host that
@@ -865,6 +980,11 @@ class ApiKeyProvider:
 
 
 
+#: An SSE field line other than `data:` -- a stream that opens with one is a
+#: stream, though no data has come yet.
+_SSE_FIELD = re.compile(r"^(event|id|retry):")
+
+
 def _read_usage(reported: dict, usage: dict) -> None:
     """Fold one `usage` object of a chat completion into `usage`: tokens in
     and out, the total, and what a host adds -- reasoning tokens, cached
@@ -892,7 +1012,10 @@ _OPTIONAL_FIELDS = ("stream_options", "response_format", "reasoning_effort",
 # The field names are unambiguous; the bare word "schema" is not -- a 400
 # about max_tokens can cite "the request schema" -- so it counts only
 # beside a word that says the schema could not be compiled or used.
-_SCHEMA_FIELDS = ("output_config", "output_format", "json_schema")
+# `output_config` alone is not one: it also holds `effort`, and a 400 about
+# `output_config.effort` asked again without the schema fails the same way.
+_SCHEMA_FIELDS = ("output_config.format", "format.schema", "output_format", "json_schema",
+                  "response_format")
 _SCHEMA_TROUBLE = ("too complex", "too large", "too deep", "unsupported", "not supported",
                    "grammar", "compil")
 
@@ -968,7 +1091,7 @@ class ClaudeProvider:
     api_key: str
     model: str = DEFAULT_MODEL
     base_url: str = "https://api.anthropic.com"
-    timeout: float = 600.0     # a full plan at high effort is not a fast call
+    timeout: float = CLAUDE_TIMEOUT     # ATOO_AI_TIMEOUT
     # Thinking tokens count against this, and thinking is on by default on
     # these models -- so this is a budget for reasoning AND answer, not for
     # the answer. A real touringband run at effort high spent the whole of
@@ -1133,14 +1256,14 @@ class ClaudeProvider:
         # one fact, printed once).
         self._announced_no_effort.update(
             self.model_for(r) for r in ["generator", *roles] if not self.effort_for(r))
-        return "INFO model and effort by role: " + "; ".join(parts)
+        return "NOTE model and effort by role: " + "; ".join(parts)
 
     def _announce_no_effort(self, model: str) -> None:
         if model in self._announced_no_effort or not self.show_progress \
                 or effort_supported(model):
             return
         self._announced_no_effort.add(model)
-        print(f"INFO no effort sent: {model} does not take an effort setting, so "
+        print(f"NOTE no effort sent: {model} does not take an effort setting, so "
               f"{', '.join(ROLE_EFFORT_ENV.values())} do not apply to it",
               file=sys.stderr, flush=True)
 
@@ -1254,15 +1377,15 @@ class ClaudeProvider:
             return
         self._announced.add(model)
         if budget:
-            print(f"INFO thinking enabled on {model} with a budget of {budget:,} tokens "
+            print(f"NOTE thinking enabled on {model} with a budget of {budget:,} tokens "
                   f"for the generator ({THINKING_BUDGET_ENV}; 0 turns it off); its text "
                   "streams to the page", file=sys.stderr, flush=True)
         elif self.thinking_summaries and thinking_budget_supported(model):
-            print(f"INFO thinking not enabled on {model} for this call: it thinks only "
+            print(f"NOTE thinking not enabled on {model} for this call: it thinks only "
                   f"when given a budget ({THINKING_BUDGET_ENV}), and the critic and the "
                   "watch-conditions draft are not", file=sys.stderr, flush=True)
         elif self.thinking_summaries:
-            print(f"INFO thinking summaries not requested: {model} does not take them "
+            print(f"NOTE thinking summaries not requested: {model} does not take them "
                   "without a change to how it thinks, so the thinking stretch shows a "
                   "clock only", file=sys.stderr, flush=True)
 
@@ -1287,7 +1410,7 @@ class ClaudeProvider:
                     or schema_check.anthropic_format(response_schema) is None:
                 raise
             if self.show_progress:
-                print(f"INFO the API refused the reply schema for this call ({exc}); "
+                print(f"NOTE the API refused the reply schema for this call ({exc}); "
                       "asked again without it -- the reply is still checked against "
                       "the full plan format here", file=sys.stderr, flush=True)
             return self._complete_once(system=system, user=user,
@@ -1367,13 +1490,13 @@ class ClaudeProvider:
         stop: str | None = None
         stop_details: dict = {}
         usage: dict = {}
-        completed = False
+        completed = ended = False
         progress = ModelCallProgress(label, model, enabled=self.show_progress,
                                      chars_per_token=CHARS_PER_TOKEN, effort=effort or "")
         halt = current_stop_signal()
 
         try:
-            with _open(req, self.timeout, halt) as resp:
+            with _open(req, self.timeout, halt, note=self.show_progress) as resp:
                 for raw in resp:
                     _check(halt)
                     line = raw.decode("utf-8", "replace").strip()
@@ -1389,7 +1512,9 @@ class ClaudeProvider:
                         continue
 
                     kind = event.get("type")
-                    if kind == "message_start":
+                    if kind == "message_stop":
+                        ended = True
+                    elif kind == "message_start":
                         usage.update((event.get("message") or {}).get("usage") or {})
                     elif kind == "content_block_start":
                         # With thinking display omitted -- the default on
@@ -1441,6 +1566,13 @@ class ClaudeProvider:
                                            f"{err.get('message')}", self.api_key),
                             partial_text="".join(text_parts),
                         )
+            if not ended:
+                # A connection closed cleanly mid-reply -- a proxy's idle
+                # limit does this -- is not a reply.
+                raise AIProviderError(not_responding(
+                    f"the reply from {self.base_url} stopped before its end (no message_stop) "
+                    f"after {len(''.join(text_parts)):,} characters -- the connection was "
+                    "closed early", self.api_key), partial_text="".join(text_parts))
             completed = True
         except urllib.error.HTTPError as exc:
             # The body carries the actual reason (bad model name, a
@@ -1449,7 +1581,7 @@ class ClaudeProvider:
             detail = exc.read().decode(errors="replace")[:400]
             raise AIProviderError(not_responding(
                 f"{self.base_url} answered HTTP {exc.code} {detail}", self.api_key)) from exc
-        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             # Whatever arrived before the break is worth keeping: on a long
             # generation it is most of a plan, and throwing it away makes
             # the failure unexaminable.
@@ -1502,7 +1634,7 @@ class OllamaProvider:
     conventions.py's call_ollama). No API key -- local Ollama has none."""
     model: str
     base_url: str = "http://localhost:11434"
-    timeout: float = 120.0
+    timeout: float = OLLAMA_TIMEOUT
     # Ollama's own default num_ctx is 4096 REGARDLESS of what the model
     # supports, and it silently truncates anything longer -- no error, no
     # warning, just a prompt with the end cut off and a reply that looks
@@ -1755,12 +1887,12 @@ class OllamaProvider:
         done_reason: str | None = None
         usage: dict = {}
         thinking_chars = 0
-        completed = False
+        completed = ended = False
         progress = ModelCallProgress(label, self.model, enabled=self.show_progress,
                                      chars_per_token=CHARS_PER_TOKEN)
         halt = current_stop_signal()
         try:
-            with _open(req, self.timeout, halt) as resp:
+            with _open(req, self.timeout, halt, note=self.show_progress) as resp:
                 for raw_line in resp:
                     _check(halt)
                     line = raw_line.strip()
@@ -1789,7 +1921,15 @@ class OllamaProvider:
                         done_reason = event.get("done_reason")
                         # The final event carries Ollama's own counts.
                         usage = ollama_usage(event)
+                        ended = True
                         break
+            if not ended:
+                # Ended cleanly without the `done` event: cut off, not
+                # finished.
+                raise AIProviderError(not_responding(
+                    f"the reply from {self.base_url} stopped before its end (no `done`) "
+                    f"after {sum(len(c) for c in chunks):,} characters -- the connection "
+                    "was closed early"), partial_text="".join(chunks))
             completed = True
         except AIProviderError:
             raise
@@ -1806,7 +1946,8 @@ class OllamaProvider:
                 f"(after {sum(len(c) for c in chunks)} characters)"),
                 partial_text="".join(chunks),
             ) from exc
-        except (urllib.error.URLError, TimeoutError, KeyError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError, http.client.HTTPException,
+                KeyError) as exc:
             raise AIProviderError(not_responding(
                 f"the call to {self.base_url} failed after "
                 f"{sum(len(c) for c in chunks)} characters: {exc}"),
@@ -2028,8 +2169,10 @@ def provider_from_env(env: Mapping[str, str] | None = None, *,
                                clear error instead of a silent multi-hour
                                runaway. Unset means unlimited (-1), today's
                                behavior; see OllamaProvider.num_predict
-      ATOO_AI_TIMEOUT     "ollama" only: seconds; default 120. CPU
-                               inference on a full plan needs far more
+      ATOO_AI_TIMEOUT     every provider: seconds of silence before a call
+                               is given up on; default 120 on "ollama" (CPU
+                               inference on a full plan needs far more), 600
+                               on "claude" and "api"
       ATOO_AI_EFFORT      "claude" only: low|medium|high|xhigh|max, the
                                generator's; default high
       ATOO_AI_CRITIC_EFFORT
@@ -2077,9 +2220,6 @@ def provider_from_env(env: Mapping[str, str] | None = None, *,
       ATOO_AI_MAX_TOKENS  "api": sent as `max_completion_tokens`, which a
                                reasoning model counts its hidden tokens
                                in; unset sends none
-      ATOO_AI_TIMEOUT     "api": seconds of silence before a call is given up on
-                               (default 600, a reasoning model can think for
-                               minutes); "ollama": default 120
       ATOO_AI_PRICE_CACHED
                                "api" only: dollars per million CACHED input
                                tokens, used when the host reports them
@@ -2153,7 +2293,7 @@ def provider_from_env(env: Mapping[str, str] | None = None, *,
             seed=seed,
             keep_alive=(env.get("ATOO_AI_KEEP_ALIVE") or "").strip() or None,
             think=None if not raw_think else raw_think in ("1", "true", "on", "yes"),
-            timeout=float(env.get("ATOO_AI_TIMEOUT", "120")),
+            timeout=_timeout(env, OLLAMA_TIMEOUT),
         )
     if backend == "claude":
         # ANTHROPIC_API_KEY is the name every other Anthropic tool uses; a
@@ -2212,6 +2352,7 @@ def provider_from_env(env: Mapping[str, str] | None = None, *,
             role_models=role_models,
             thinking_budget=thinking_budget,
             thinking_summaries=_flag(env.get("ATOO_AI_THINKING_SUMMARIES")),
+            timeout=_timeout(env, CLAUDE_TIMEOUT),
         )
 
     if backend != "api":
@@ -2226,13 +2367,7 @@ def provider_from_env(env: Mapping[str, str] | None = None, *,
             "ATOO_AI_PROVIDER to use the default, Claude, instead"
         )
     price_in, price_out = (_price(env, PRICE_IN_ENV), _price(env, PRICE_OUT_ENV))
-    try:
-        raw_timeout = env.get("ATOO_AI_TIMEOUT", "").strip()
-        api_timeout = float(raw_timeout) if raw_timeout else API_TIMEOUT
-    except ValueError as exc:
-        raise AIProviderError(
-            f"ATOO_AI_TIMEOUT must be a number of seconds, got {env.get('ATOO_AI_TIMEOUT')!r}"
-        ) from exc
+    api_timeout = _timeout(env, API_TIMEOUT)
     try:
         raw_max = env.get("ATOO_AI_MAX_TOKENS")
         api_max_tokens = int(raw_max) if raw_max and raw_max.strip() else None

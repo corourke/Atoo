@@ -497,7 +497,8 @@ def test_every_locked_control_on_apply_says_why_beside_it(assets):
     css = assets.get("/static/styles.css").text
     for button, reason in (("apply-run-btn", "apply-disabled-reason"),
                            ("undo-run-btn", "undo-locked"),
-                           ("apply-preview-btn", "apply-preview-reason")):
+                           ("apply-preview-btn", "apply-preview-reason"),
+                           ("patch-run-btn", "patch-run-reason")):
         at = panel.index(f'id="{button}"')
         after = panel[at:]
         assert after.index(f'<span class="lock-reason" id="{reason}" hidden></span>') < \

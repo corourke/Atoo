@@ -276,8 +276,8 @@ def test_a_position_wins_over_a_strip_named_like_it_and_says_so_at_info():
         "/ch/10/name": "Snare", "/ch/10/mute": 1,
     })
     findings = _run(state, _cond(channel="ch 10", field="muted", value=False))
-    info = [f for f in findings if f.severity == Severity.INFO]
-    real = [f for f in findings if f.severity != Severity.INFO]
+    info = [f for f in findings if f.severity == Severity.NOTE]
+    real = [f for f in findings if f.severity != Severity.NOTE]
     assert [f.addresses for f in real] == [("/ch/10/mute",)]
     assert len(info) == 1
     assert info[0].addresses == ("/ch/3/name",)

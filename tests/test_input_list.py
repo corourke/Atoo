@@ -4,7 +4,7 @@ import pytest
 
 from atoo.input_list import (
     _GROUP_ALIASES,
-    CANONICAL_COLUMNS, InputListError, InputRow, format_socket, load_input_list, parse_input_list,
+    ALL_COLUMNS, InputListError, InputRow, NoInputRows, format_socket, load_input_list, parse_input_list,
     parse_socket_spec,
 )
 
@@ -34,24 +34,23 @@ def test_patch_column_is_optional():
     assert rows[0].patch == ""
 
 
-@pytest.mark.parametrize("header", ["patch", "socket"])
-def test_the_patch_column_is_read_under_either_name(header):
-    """The column is `patch` now; a list written before then
-    heads it `socket`, and must read exactly the same."""
-    text = f"{header},name,category,type,phantom\nAES50-A 3,Kick,drums,Mic,FALSE\n,Snare,drums,Mic,FALSE\n"
+def test_the_patch_column_is_read_as_patch():
+    text = "patch,name,category,type,phantom\nAES50-A 3,Kick,drums,Mic,FALSE\n,Snare,drums,Mic,FALSE\n"
     rows = parse_input_list(text)
     assert [r.patch for r in rows] == ["AES50-A 3", ""]
 
 
-def test_a_header_with_both_names_reads_patch():
-    """Both columns present: `patch` is the one the format names now."""
-    text = "socket,patch,name,category,type,phantom\nLCL 1,LCL 2,Kick,drums,Mic,FALSE\n"
-    assert parse_input_list(text)[0].patch == "LCL 2"
+def test_a_column_headed_socket_is_refused_with_its_new_name():
+    """`socket` was the patch column's name until 2026-09-28. It is refused
+    now rather than read: ignored, every patch in the file
+    would silently be dropped."""
+    text = "socket,name,category,type,phantom\nLCL 1,Kick,drums,Mic,FALSE\n"
+    with pytest.raises(InputListError, match="'socket' -- the column is called 'patch' now"):
+        parse_input_list(text)
 
 
 def test_a_newly_written_list_is_headed_patch():
-    assert CANONICAL_COLUMNS[:2] == ("order", "patch")
-    assert "socket" not in CANONICAL_COLUMNS
+    assert "patch" in ALL_COLUMNS and "socket" not in ALL_COLUMNS
 
 
 def test_rejects_missing_required_column():
@@ -150,7 +149,7 @@ def test_rejects_empty_file():
 
 
 def test_rejects_header_only():
-    with pytest.raises(InputListError, match="no data rows"):
+    with pytest.raises(NoInputRows, match="no data rows"):
         parse_input_list("name,category,type,phantom\n")
 
 
@@ -183,10 +182,11 @@ def test_aes50_networks_are_written_out(written, expected):
 
 @pytest.mark.parametrize("written", ["A 1", "B 12", "C 3"])
 def test_a_bare_aes50_letter_is_refused(written):
-    # Deliberate: "A 1" is ambiguous, and "AES 1" (AES/EBU) vs
-    # "AES50-A 1" is the substitution this project has already watched a
-    # model make 19 times in a row. The network is spelled out or it is
-    # not accepted.
+    # The strict grammar: "AES 1" (AES/EBU) vs "AES50-A 1" is the
+    # substitution this project has already watched a model make 19 times
+    # in a row, so what Atoo reads from a watch condition or prints spells
+    # the network out. The input list's patch column alone reads "A 1" as
+    # AES50-A 1, and says so (tests/test_input_patch_shorthand.py).
     assert parse_socket_spec(written) is None
 
 

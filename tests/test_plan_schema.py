@@ -16,7 +16,6 @@ import pytest
 from atoo import console_facts as facts
 from atoo import schema_check
 from atoo import generate
-from atoo.plan_compat import normalise_plan
 from atoo.ai_provider import FakeProvider
 from atoo.plan_schema import (
     BUS_SCHEMA,
@@ -54,10 +53,9 @@ GENERATED = ROOT / "tests" / "fixtures" / "touringband.generated.plan.json"
 
 
 def _generated():
-    """The recorded generation, read the way every reader reads a plan: a
-    model run from, so its outputs say `socket` where the
-    format now says `patch` (`plan_compat`)."""
-    return normalise_plan(json.loads(GENERATED.read_text()))
+    """The recorded generation (a model run, its outputs rewritten from the
+    older `socket` to `patch` when that reading was deleted)."""
+    return json.loads(GENERATED.read_text())
 
 
 def test_the_schema_is_itself_a_valid_json_schema():
@@ -249,6 +247,7 @@ def test_claude_sends_it_as_structured_output(monkeypatch):
             {"type": "content_block_delta", "index": 0,
              "delta": {"type": "text_delta", "text": "{}"}},
             {"type": "message_delta", "delta": {"stop_reason": "end_turn"}},
+            {"type": "message_stop"},
         ]
         return _R("".join(f"data: {json.dumps(e)}\n\n" for e in events).encode())
 
@@ -917,7 +916,7 @@ def test_every_compiled_fixture_satisfies_the_format_schema():
     plans = json.loads((FIXTURES / "real_plans.json").read_text())
     assert set(plans) == {"smallband", "fullband", "touringband", "festival"}
     for stem, plan in plans.items():
-        assert validate(normalise_plan(plan), PLAN_SCHEMA) == [], stem
+        assert validate(plan, PLAN_SCHEMA) == [], stem
 
 
 # ---------------------------------------------------------------------------

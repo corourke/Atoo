@@ -543,7 +543,7 @@ def test_the_summary_counts_what_was_withheld_and_why():
     summary = result.summary()
 
     assert summary is not None
-    assert summary.severity is Severity.INFO
+    assert summary.severity is Severity.NOTE
     assert summary.rule_id == SCOPE_SUMMARY_RULE_ID
     assert str(len(result.withheld)) in summary.detail
     assert WITHHELD_PLAN_STATES in summary.detail

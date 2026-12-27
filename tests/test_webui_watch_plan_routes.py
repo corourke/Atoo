@@ -125,8 +125,8 @@ def test_the_page_draws_the_rows_and_drops_them(home, demo_copy, monkeypatch):
                 page.click("#start-btn")
                 for rule_id, words, level in (
                         ("CV018", 'CH 1 "Kick": a send to MTX 1 is on at -6dB', "INFO"),
-                        ("CV006", 'CH 2 "Snare": plan says send to Drum IEM mode is', "WARNING"),
-                        ("CV007", 'CH 3 "Rack Tom": plan lists no direct route', "WARNING")):
+                        ("CV006", 'CH 2 "Snare": plan says send to Drum IEM mode is', "INFO"),
+                        ("CV007", 'CH 3 "Rack Tom": plan lists no direct route', "INFO")):
                     page.wait_for_selector(f"#alert-body tr:has-text('{rule_id}')", timeout=30000)
                     row = page.locator("#alert-body tr", has_text=rule_id).first
                     assert level in row.inner_text().upper()

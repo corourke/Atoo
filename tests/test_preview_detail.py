@@ -4,7 +4,8 @@
 a strip, an input or output socket group, an FX slot or the
 Console. These tests read a frozen preview of the Demo show
 on its simulated WING Compact (`tests/fixtures/demo-preview/`): 1677
-addresses read, 537 will change.
+addresses read, 538 will change (537 when it was taken; the gate threshold
+below became a change).
 """
 
 from __future__ import annotations
@@ -59,7 +60,7 @@ def test_every_address_falls_in_exactly_one_tile(drawing):
 
 def test_the_tiles_change_counts_add_up_to_will_change(drawing):
     will_change = sum(1 for r in _records() if r["would_change"])
-    assert will_change == 537
+    assert will_change == 538
     assert sum(t["changes"] for t in drawing["tiles"].values()) == will_change
     for key, tile in drawing["tiles"].items():
         assert tile["changes"] == sum(1 for r in tile["rows"] if r["changes"]), key
@@ -107,7 +108,7 @@ def test_the_banks_after_mute_groups(drawing):
 
 def test_a_channels_detail(drawing):
     kick = drawing["tiles"]["ch/1"]
-    assert (kick["changes"], kick["same"]) == (39, 64)
+    assert (kick["changes"], kick["same"]) == (40, 63)
     assert kick["presets"] == ["Kick In"]
     # The source socket's jump: the socket group and its count.
     assert kick["links"] == [{"key": "in/A", "text": "Source AES50-A 1 has 3 changes"}]
@@ -121,9 +122,10 @@ def test_a_channels_detail(drawing):
     assert rows["/ch/1/send/5/mode"]["section"] == "Send to Drums (bus 5)"
     # Sent again because its selector changes (the journal's forced_by).
     assert rows["/ch/1/in/set/dly"]["note"] == "sent again: delay mode changes"
-    # Within the desk's stepped tolerance: not changing, the plan's figure beside it.
-    assert rows["/ch/1/gate/thr"]["changes"] is False
-    assert rows["/ch/1/gate/thr"]["plan"] == "-40.5 dB"
+    # Half a dB off is a change: the 2% that called -40.0 and
+    # -40.5 the same threshold kept a stated value off the desk.
+    assert rows["/ch/1/gate/thr"]["changes"] is True
+    assert rows["/ch/1/gate/thr"]["after"] == "-40.5 dB"
 
 
 def test_rows_run_in_the_desks_order(drawing):

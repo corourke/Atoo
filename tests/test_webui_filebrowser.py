@@ -46,7 +46,7 @@ from atoo.webui import create_app  # noqa: E402
 
 LOCAL = dict(client=("127.0.0.1", 50123), base_url="http://127.0.0.1:8420")
 
-INPUT_CSV = ("socket,name,category,type,model,phantom,notes\n"
+INPUT_CSV = ("patch,name,category,type,model,phantom,notes\n"
              "LCL 1,Kick,drums,Mic,,FALSE,\nLCL 2,Lead Vox,vocals,Mic,,TRUE,lead\n")
 OTHER_CSV = INPUT_CSV + "LCL 3,Bass,bass,DI,,FALSE,\n"
 INSTRUCTIONS = "## Channels\nKeys are the one stereo pair.\n"
@@ -283,8 +283,11 @@ def test_no_endpoint_opens_a_path_for_another_machine(home, client_host, host):
             assert r.status_code == 403, (url, r.status_code, r.text)
             assert "answers only" in r.json()["error"]
             assert "secret" not in r.text
-        assert c.get("/api/watch-conditions").status_code == 404
-        assert c.get("/api/plan").status_code == 404
+        # A phone may read Watch's conditions (none are loaded here); a page
+        # that arrived under another DNS name may read nothing.
+        lan = host.split(":")[0].replace(".", "").isdigit()
+        assert c.get("/api/watch-conditions").status_code == (404 if lan else 403)
+        assert c.get("/api/plan").status_code == 403
     assert not (home / "written.json").exists()
     assert not (home / "made-show").exists()
     assert not (home / "house.md").exists()
@@ -299,28 +302,24 @@ def test_every_path_endpoint_still_answers_this_machine(home):
         c.post("/api/watch/stop")
 
 
-def test_a_phone_watching_may_send_back_the_watch_file_the_server_holds(home):
+def test_a_phone_reads_the_watch_file_the_server_holds_and_changes_nothing(home):
+    """Read-only Watch for the LAN: a phone reads
+    the conditions in use, and saving them, even to the file the server
+    holds, is this laptop's."""
     held = home / "watch.json"
     held.write_text('{"version": 2, "watch_conditions": []}')
-    other = home / "other.json"
     app = create_app(initial_watch_conditions_path=str(held))
     with fastapi_testclient.TestClient(app, client=("203.0.113.20", 5000),
                                        headers={"host": "203.0.113.5:8420"}) as phone:
+        # The file by its name: no path on the laptop reaches the phone.
+        assert phone.get("/api/watch-conditions").json()["path"] == held.name
         saved = phone.post("/api/watch-conditions/save",
                            json={"path": str(held), "watch_conditions": []})
-        assert saved.status_code == 200, saved.text
-        elsewhere = phone.post("/api/watch-conditions/save",
-                               json={"path": str(other), "watch_conditions": []})
-        assert elsewhere.status_code == 403
-        # Demo opens the demo show, whose watch.json is then
-        # the file the server holds -- and a phone may Start on that one.
-        phone.post("/api/console", json={"demo": True})
-        held_now = phone.get("/api/watch-conditions").json()["path"]
+        assert saved.status_code == 403 and "answers only" in saved.json()["error"]
         started = phone.post("/api/watch/start",
-                             json={"source": "console", "watch_conditions_path": held_now})
-        assert started.status_code == 200, started.text
-        phone.post("/api/watch/stop")
-    assert not other.exists()
+                             json={"source": "console", "watch_conditions_path": str(held)})
+        assert started.status_code == 403
+    assert held.read_text() == '{"version": 2, "watch_conditions": []}'
 
 
 # Every Setup write -- to the console, or to the show's files --
@@ -336,6 +335,9 @@ _SETUP_WRITES = [
     ("/api/build/sections/save", {"slot": "conventions", "sections": []}),
     ("/api/build/input-list/save", {"rows": []}),
     ("/api/build/instructions/new", {}),
+    ("/api/build/input-list/new", {}),
+    ("/api/build/bus-sheet/new", {}),
+    ("/api/build/outputs-sheet/new", {}),
 ]
 
 
@@ -350,8 +352,7 @@ def test_no_setup_write_answers_another_machine(home, client_host, host):
         for url, body in _SETUP_WRITES:
             r = c.post(url, json=body)
             assert r.status_code == 403, (url, r.status_code, r.text)
-            assert "writing to the console or the show's files answers only" \
-                in r.json()["error"], url
+            assert "answers only" in r.json()["error"], url
 
 
 def test_every_setup_write_still_answers_this_machine(home):
@@ -360,16 +361,25 @@ def test_every_setup_write_still_answers_this_machine(home):
             assert c.post(url, json=body).status_code != 403, url
 
 
-def test_a_phone_on_the_lan_can_still_watch(home):
+def test_a_phone_on_the_lan_reads_watch_and_drives_nothing(home):
+    """Read-only Watch for the LAN:
+    the page, its files, the status and the live feed; not Start, Stop, the
+    console or ping."""
     app = create_app()
     with fastapi_testclient.TestClient(app, client=("203.0.113.20", 5000),
                                        headers={"host": "203.0.113.5:8420"}) as phone:
-        phone.post("/api/console", json={"demo": True})
-        started = phone.post("/api/watch/start", json={"source": "console"})
-        assert started.status_code == 200, started.text
+        assert phone.get("/").status_code == 200
+        assert phone.get("/static/watch.js").status_code == 200
         assert phone.get("/api/status").status_code == 200
-        assert phone.post("/api/console", json={"address": "198.51.100.50"}).status_code != 403
-        phone.post("/api/watch/stop")
+        with phone.websocket_connect("ws://203.0.113.5:8420/ws/watch") as ws:
+            assert ws is not None
+        for url, body in (("/api/console", {"demo": True}),
+                          ("/api/console", {"address": "198.51.100.50"}),
+                          ("/api/watch/start", {"source": "console"}),
+                          ("/api/watch/stop", {}),
+                          ("/api/ping", {"address": "198.51.100.50"})):
+            r = phone.post(url, json=body)
+            assert r.status_code == 403 and "answers only" in r.json()["error"], url
 
 
 def test_the_loopback_checks_directly():
@@ -495,7 +505,7 @@ def test_an_input_list_from_elsewhere_is_copied_into_a_new_show(new_show, home):
     assert data["input_list"]["state"] == "loaded"
     assert c.app_state.build_overrides["input_list"] is None
     # Provenance, as an INFO the page puts in the dock.
-    assert data["finding"]["severity"] == "info"
+    assert data["finding"]["severity"] == "note"
     assert data["finding"]["code"] == "bundle.copied-in"
     assert data["finding"]["line"] == str(home / "lists" / "band.csv")
     # The original is untouched, and later edits to it do not reach the copy.

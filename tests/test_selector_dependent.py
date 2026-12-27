@@ -210,7 +210,7 @@ def test_apply_writes_and_reads_back_the_value_after_its_selector(tmp_path):
     assert dly.forced_by == "/ch/1/in/set/dlymode"
     assert dly.prior_value == pytest.approx(0.5)      # under M, before the mode changed
     assert dly.readback_value == pytest.approx(0.5)
-    assert any(w.startswith("INFO 2 value(s) written and read back after their selector")
+    assert any(w.startswith("NOTE 2 value(s) written and read back after their selector")
                for w in result.warnings)
 
     rows = {r["address"]: r for r in json.loads((tmp_path / "apply.json").read_text())["writes"]}
@@ -310,7 +310,7 @@ def test_undo_of_an_old_journal_restores_the_skipped_value():
     assert desk.value("/ch/1/in/set/dlymode") == "M"
     assert desk.value("/ch/1/in/set/dly") == pytest.approx(0.5)
     assert desk.value("/ch/1/in/set/dlyon") == 0
-    assert any(w.startswith("INFO 1 value(s) were put back after the selector")
+    assert any(w.startswith("NOTE 1 value(s) were put back after the selector")
                and "/ch/1/in/set/dly" in w for w in result.warnings)
     assert result.never_written == 0
 
@@ -341,7 +341,7 @@ def test_undo_of_a22s_real_journal_restores_ch1s_delay():
     """(d), on the real thing: A22's own journal (frozen), ch 1's
     processing, against a desk seeded as that apply left it. The delay is
     put back to 0.5 after the mode, and every processing address the run
-    touched on the strip reads its journalled prior."""
+    touched on the strip reads its journaled prior."""
     journal = json.loads(A22_JOURNAL.read_text())
     rows = [r for r in journal["writes"]
             if preset_expand.is_processing_address(r["address"])
@@ -386,7 +386,7 @@ def test_undo_order_moves_only_processing_rows():
 # sixpiece's apply, 2026-09-29 (examples/sixpiece/journals/): the vocal
 # presets switched ch 16-22's gate/mdl GATE -> PSE and carried gate/depth,
 # gate/fast and gate/peak -- leaves the GATE model does not have. Their
-# baselines were read under GATE, failed, and all 21 were journalled
+# baselines were read under GATE, failed, and all 21 were journaled
 # `unreadable_skipped`: preset values that never reached the desk.
 
 PSE_BEFORE = {

@@ -132,7 +132,7 @@ def test_a_dangling_dca_is_sent_back_once_and_the_fixed_reply_is_the_plan(
     meta = plan["meta"]
     assert meta["verify_findings"]["errors"] == []
     fix = [f for f in meta["build_findings"] if f["code"] == "build.fixup"]
-    assert len(fix) == 1 and fix[0]["severity"] == "info"
+    assert len(fix) == 1 and fix[0]["severity"] == "note"
     assert DANGLING_ERROR in fix[0]["message"] and "claude-haiku-4-5" in fix[0]["message"]
 
     # The build log records the fix-up as its own role, with its usage.

@@ -145,7 +145,7 @@ def test_an_active_name_target_is_checked_only_while_active():
     [rule] = build_watch_rules([_cond("ACTIVE Kick")])
     findings = rule.check(state)
     assert [f for f in findings if f.severity is Severity.ERROR]       # named: in use
-    assert [f for f in findings if f.severity is Severity.INFO
+    assert [f for f in findings if f.severity is Severity.NOTE
             and "watches the strip named 'Kick' while it is active" in f.detail]
 
 

@@ -129,7 +129,7 @@ def test_build_resolves_its_library_with_the_shared_resolver(stub_build, tmp_pat
           "--conventions", str(tmp_path / "touringband.md"), "--presets", str(LIBRARY),
           "--out", str(out)])
     assert seen and seen[0][0] == str(LIBRARY)
-    assert f"INFO preset library: {LIBRARY} -- given with --presets" in capsys.readouterr().err
+    assert f"NOTE preset library: {LIBRARY} -- given with --presets" in capsys.readouterr().err
     assert json.loads(out.read_text())["channels"][0]["processing"]["preset_values"]
 
 

@@ -22,7 +22,7 @@ manifest**. Convention over configuration: there is no manifest file to author o
       plan.previous.json   the plan a rebuild replaced     (kept, one generation; the next rebuild
                                                            compares against it, FR-1.4)
       plan.partial.json    a failed build's partial reply  (removed by the next good build)
-      journals/            every journalled write, in time order:
+      journals/            every journaled write, in time order:
                            each confirmed apply, patch, amend and undo -- the newest 5
       builds/              each build's own log (`build_log.py`) -- the newest 5
       logs/                text transcripts of a rebuild script's runs -- the newest 5
@@ -69,7 +69,10 @@ it is the reusable piece, named by `~/.atoo.config`, and the whole
 reason it isn't per-show.
 
 This module is deliberately **pure path resolution**: it does not read,
-parse or validate any of these files. That is what lets `audit`, `watch`
+parse or validate any of these files. The one thing it does beyond naming
+them is `atomic_write`, the way every writer of a file in a bundle writes
+it, so that a crash or a full disk part way through never
+leaves a half-written plan, sheet or journal in a show. That is what lets `audit`, `watch`
 and `ui` use it without dragging in `build`'s dependencies, and it is why
 a slot that doesn't exist yet is a perfectly ordinary answer rather than
 an error -- `plan.json` is absent until the first build, and `journals/`
@@ -78,6 +81,8 @@ until the first confirmed write.
 
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -110,6 +115,11 @@ JOURNALS = "journals"
 BUILDS = "builds"
 LOGS = "logs"
 BACKUPS = "backups"
+# `previews/patch.json`: the change set the last clean `atoo
+# patch` preview compiled, with what it was compiled against, so a
+# `--confirm` of the same change writes it rather than asking the model
+# again. One file, replaced by each preview, so it needs no pruning.
+PREVIEWS = "previews"
 
 # The desk sheets: `busses.csv`, one row per bus, Main and
 # Matrix, and `captures/`, the snapshot or reading `atoo capture` made the
@@ -244,3 +254,40 @@ def load(directory: str | Path) -> Bundle:
             f"directory that holds {INPUT_LIST}, {PLAN} and the rest."
         )
     return Bundle(directory=path)
+
+
+# The process's umask, read once at import (reading it means setting it,
+# which is not safe while other threads create files).
+UMASK = os.umask(0)
+os.umask(UMASK)
+
+
+def atomic_write(path: "str | Path", data: "str | bytes") -> None:
+    """Write `data` to `path` all at once: into a file beside it, then
+    renamed over it. A reader sees the old file or the new one,
+    never part of either, and a failure part way (a full disk, a crash)
+    leaves the old file as it was. Text is written as UTF-8 bytes, so the
+    line endings are what `data` holds. A file that already exists keeps its
+    permissions."""
+    path = Path(path)
+    payload = data.encode("utf-8") if isinstance(data, str) else data
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        try:
+            mode = path.stat().st_mode & 0o7777
+        except FileNotFoundError:
+            # mkstemp makes the file 0600; a new file gets what an ordinary
+            # write would give it.
+            mode = 0o666 & ~UMASK
+        os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        raise

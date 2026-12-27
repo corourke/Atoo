@@ -62,11 +62,11 @@ or mute is set only when the change's own words name it. What is still
 whole in `add` and a `modify` said in words with no fields. Dropping a bus,
 a DCA, a mute group or an output is carried out:
 `_drop_bus`, `_drop_group`, `_drop_output`. The merged plan keeps the base's
-version of anything it did not write, so the plan journalled as "on the
+version of anything it did not write, so the plan journaled as "on the
 desk" stays true.
 
-Keeping a change for good -- its text into `instructions.md`, its new
-inputs into `input.csv` -- is `atoo/promote.py` (slice 3).
+Keeping a change in the show -- into `plan.json` and the sheets it
+touches, never `instructions.md` -- is `atoo/promote.py`.
 """
 
 from __future__ import annotations
@@ -82,6 +82,7 @@ from atoo import apply as apply_module
 from atoo import console_facts as facts
 from atoo import generate
 from atoo import inferred
+from atoo import input_list
 from atoo import journal_stack
 from atoo import plan_schema
 from atoo import strict_schema
@@ -90,7 +91,7 @@ from atoo.allocate import (CONSOLE_BUS_CAPACITY, CONSOLE_DCA_CAPACITY,
                                 CONSOLE_MUTE_GROUP_CAPACITY, allocate_console_indices)
 from atoo.amend import Change, ChangeKind
 from atoo.json_repair import extract_json_object, loads_with_repair
-from atoo import plan_compat
+from atoo import plan_outputs
 from atoo.schema_check import validate as validate_schema
 from atoo import verify_plan
 from atoo.ai_provider import Prompt
@@ -465,10 +466,6 @@ def validate_change_set(change_set, *, partial_text: str = "",
                                 for m in modify]
     add = change_set.get("add")
     if isinstance(add, dict):
-        # An output's or a bus destination's `socket`/`sockets` are
-        # `patch`/`patches`; a change set saved before
-        # then, or a model that reached for the old name, still reads.
-        add = change_set["add"] = plan_compat.normalise_plan(add)
         inferred.tag_model_markers(add)
     _cut_cosmetic_names(change_set, infos)
     _read_nulls_as_unstated(change_set, infos)
@@ -715,6 +712,112 @@ def saved_change_set(change_set: dict, text: str | None) -> dict:
     """The change set as it is saved and reviewed: the model's answer with
     the question beside it."""
     return {TEXT_KEY: text, **change_set}
+
+
+# --------------------------------------------------------------------------
+# What a preview reviewed, so a confirm writes that and not a second compile
+# --------------------------------------------------------------------------
+
+
+def preview_key(show, text: str, change_set: "dict | None", allow, console: str = "",
+                extra: tuple = ()) -> "tuple | None":
+    """What a patch preview reviewed: the plan on the desk, the journal
+    stack, the strips opened by hand and the console, plus the change text
+    and the compiled change set (and `extra`, what else the caller's compile
+    depended on). A write writes a preview's change set only for a key equal
+    to that preview's. None when the show cannot be read.
+
+    The Patch screen keeps its last clean preview's key in memory; `atoo
+    patch` keeps it in the show (`remember_preview`)."""
+    import hashlib
+
+    from atoo import journal_stack
+
+    try:
+        stack = tuple(e.id for e in journal_stack.entries(show.directory))
+        plan = (show.plan.stat().st_mtime_ns,
+                hashlib.sha256(show.plan.read_bytes()).hexdigest()) \
+            if show.plan.is_file() else (None, None)
+    except (OSError, journal_stack.JournalStackError):
+        return None
+    compiled = hashlib.sha256(json.dumps(change_set, sort_keys=True).encode()).hexdigest() \
+        if change_set is not None else None
+    return ("patch", str(show.directory), text.strip(), compiled, *plan,
+            tuple(sorted(allow or ())), console, stack, *extra)
+
+
+def key_id(key: "tuple | None") -> "str | None":
+    """A short name for one `preview_key`."""
+    import hashlib
+
+    if key is None:
+        return None
+    return hashlib.sha256(repr(key).encode()).hexdigest()[:16]
+
+
+def _preview_path(show) -> Path:
+    from atoo import bundle
+
+    return show.directory / bundle.PREVIEWS / PREVIEW_FILE
+
+
+PREVIEW_FILE = "patch.json"
+
+
+def remember_preview(show, key: "tuple | None", saved: dict, made: str) -> "Path | None":
+    """Keep a clean preview's change set in the show, with its key, for a
+    `--confirm` of the same change to write (`recall_preview`). Replaces the
+    last one; None (and nothing kept) when it cannot be written."""
+    if key is None:
+        return None
+    path = _preview_path(show)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".saving")
+        tmp.write_text(json.dumps({"key": key_id(key), "made": made, "change_set": saved},
+                                  indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        return None
+    return path
+
+
+@dataclass
+class RecalledPreview:
+    """What `recall_preview` found: the change set to write, or why not."""
+    change_set: "dict | None" = None
+    text: "str | None" = None
+    made: str = ""
+    why_not: str = ""
+
+
+def recall_preview(show, text: str, key_for, *, infos: "list[str] | None" = None) -> RecalledPreview:
+    """The change set the show's last clean preview compiled, when it was a
+    preview of `text` and `key_for(change_set)` (the confirm's own
+    `preview_key`) equals the key it was kept with. Otherwise `why_not`
+    says why it is not written: no preview, a preview of other words, or
+    one made on another plan, desk or flags."""
+    path = _preview_path(show)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return RecalledPreview(why_not="none")
+    except (OSError, ValueError):
+        return RecalledPreview(why_not="unreadable")
+    saved = payload.get("change_set") if isinstance(payload, dict) else None
+    made = str(payload.get("made") or "") if isinstance(payload, dict) else ""
+    if not isinstance(saved, dict):
+        return RecalledPreview(why_not="unreadable")
+    saved_text = saved.get(TEXT_KEY)
+    if not isinstance(saved_text, str) or saved_text.strip() != (text or "").strip():
+        return RecalledPreview(made=made, why_not="other words")
+    try:
+        change_set = validate_change_set(saved, infos=infos)
+    except ChangeError:
+        return RecalledPreview(made=made, why_not="unreadable")
+    if key_id(key_for(change_set)) != payload.get("key"):
+        return RecalledPreview(made=made, why_not="stale")
+    return RecalledPreview(change_set=change_set, text=saved_text, made=made)
 
 
 # --------------------------------------------------------------------------
@@ -1452,11 +1555,11 @@ def _adopt_output(plan: dict, name: str, kind: str, index: int, known: dict, dro
     desk has them, said at INFO. For a Matrix the change drops, every send into
     it the desk read is switched off -- a write, whether or not the plan holds
     the strip, bus or Main it comes from, since the plan has no record of the
-    send -- reviewed, journalled and undone with the rest of the change."""
+    send -- reviewed, journaled and undone with the rest of the change."""
     root = "main" if kind == "main" else "mtx"
     word = "Main" if kind == "main" else "Matrix"
     held = known.get(f"/{root}/{index}/name")
-    plan["outputs"][name] = {"kind": kind, "index": index, "socket": None,
+    plan["outputs"][name] = {"kind": kind, "index": index, "patch": None,
                              "provenance": amend_engine.READ_FROM_DESK}
     infos.append(f"output {name!r} is not in the plan on the desk, but the desk holds it as "
                  f"{word} {index}" + (f" ({held!r})" if isinstance(held, str) and held else "")
@@ -1760,7 +1863,7 @@ def _switch_channel_preset(edited: dict, new, presets, name, word: str, slot,
             "read the preset's values from", slot=slot))
         return False
     for finding in preset_expand.expand_channel(edited, presets):
-        (infos if finding.severity == "info" else warnings).append(finding.message)
+        (infos if finding.severity in ("info", "note") else warnings).append(finding.message)
     values = preset_expand.preset_values(edited)
     if values is None:
         changes.append(Change(
@@ -1846,7 +1949,7 @@ def _switch_bus_preset(merged: dict, edited: dict, new, presets, name, word: str
                 "in use on the desk", slot=slot))
             return False
     for finding in findings:
-        (infos if finding.severity == "info" else warnings).append(finding.message)
+        (infos if finding.severity in ("info", "note") else warnings).append(finding.message)
     effects = "".join(f"; its {ins['model']} goes into FX{ins['engine']}"
                       for ins in bus_presets.inserts(edited) if ins.get("engine"))
     infos.append(
@@ -2078,7 +2181,7 @@ def _renumber(merged: dict, key: str, name: str, original: dict, edited: dict,
     else:
         cap = _capacity({"busses": CONSOLE_BUS_CAPACITY, "dcas": CONSOLE_DCA_CAPACITY,
                          "mute_groups": CONSOLE_MUTE_GROUP_CAPACITY}[key], model,
-                        {"busses": 16, "dcas": 16, "mute_groups": 8}[key])
+                        facts.CAPACITY[{"busses": "bus", "dcas": "dca", "mute_groups": "mgrp"}[key]])
         same = lambda o: isinstance(o, dict)  # noqa: E731
     holders = {o.get("index"): n for n, o in merged[key].items()
                if n != name and same(o) and n not in renumbering}
@@ -2855,9 +2958,7 @@ def merge_change(base: dict, change_set: dict, *, occupancy=None,
     """
     asked = asked or Asked.for_change_set(change_set, text, gain_texts)
     model = resolve_console_model(base, console_model)
-    # A base plan built before the rename to `patch` names its outputs' patches
-    # `socket`; the merged plan is written with the current names.
-    merged = copy.deepcopy(plan_compat.normalise_plan(base))
+    merged = copy.deepcopy(base)
     for key in ("channels",):
         merged.setdefault(key, [])
     if change_set.get(USER_SOURCES_KEY):
@@ -3086,7 +3187,7 @@ def merge_change(base: dict, change_set: dict, *, occupancy=None,
         from atoo import preset_expand
         for channel in kept:
             for finding in preset_expand.expand_channel(channel, presets):
-                (infos if finding.severity == "info" else warnings).append(finding.message)
+                (infos if finding.severity in ("info", "note") else warnings).append(finding.message)
             values = preset_expand.preset_values(channel)
             if values is not None:
                 infos.append(
@@ -3097,7 +3198,7 @@ def merge_change(base: dict, change_set: dict, *, occupancy=None,
         # the busses already on the desk leave free.
         from atoo import bus_presets
         for finding in bus_presets.expand_added_busses(merged, added_busses, presets):
-            (infos if finding.severity == "info" else warnings).append(finding.message)
+            (infos if finding.severity in ("info", "note") else warnings).append(finding.message)
 
     # 8. Edits (slice 2) -- the named fields of objects already on the
     #    desk. After the adds, so an edit may name a DCA or bus this change
@@ -3133,6 +3234,81 @@ def merge_change(base: dict, change_set: dict, *, occupancy=None,
     return result
 
 
+# -- a "remove" takes sockets away and gives none ------------------------------------------------
+
+#: A request that takes something away ("Remove all the AES50-A outputs", "unpatch MON1").
+_REMOVAL_RE = re.compile(r"\b(?:remove|delete|clear|unpatch|disconnect|take\s+(?:off|away|out)|get\s+rid\s+of)\b",
+                         re.IGNORECASE)
+#: ... and one that also puts something somewhere, which is not only a removal.
+_PUTS_RE = re.compile(r"\b(?:add|put|send|route|move|assign|give|connect|replace|swap|instead|patch\s+(?:it\s+)?"
+                      r"(?:to|on|onto))\b", re.IGNORECASE)
+#: Where an object goes out: its first socket and the whole list.
+_SOCKET_FIELDS = {"bus": ("destination", "destinations"), "output": ("patch", "patches")}
+
+
+def _sockets_of(kind: str, entry) -> set[tuple[str, int]]:
+    if not isinstance(entry, dict):
+        return set()
+    if kind == "bus":
+        return set(amend_engine._bus_output_sockets(entry))
+    return {(c.get("group"), n) for c in plan_outputs.output_patches(entry) for n in c.get("sockets") or []
+            if isinstance(c.get("group"), str) and isinstance(n, int)}
+
+
+def _without(value, drop: set):
+    """A socket field's value (a patch clause, a list of them, a destination or a list of those)
+    with the sockets in `drop` taken out; a clause left with none is gone."""
+    if isinstance(value, list):
+        kept = [_without(v, drop) for v in value]
+        return [v for v in kept if v is not None]
+    if not isinstance(value, dict):
+        return value
+    if "sockets" in value:
+        sockets = [n for n in value.get("sockets") or [] if (value.get("group"), n) not in drop]
+        return {**value, "sockets": sockets} if sockets else None
+    out = dict(value)
+    for key in ("patch", "patches"):
+        if key in out:
+            out[key] = _without(out[key], drop)
+    if out.get("patch") is None and out.get("patches"):
+        out["patch"] = copy.deepcopy(out["patches"][0])
+    return out
+
+
+def hold_to_removal(base: dict, change_set: dict, text: str | None) -> tuple[dict, list[str]]:
+    """A change typed as a removal ("Remove all the AES50-A outputs") takes sockets away and gives
+    none: where the compiled change would leave a bus or an output going out on a
+    socket it did not have before, that socket is left out of the change, and said at INFO. A
+    request that also puts something somewhere ("remove A 41 and put MON1 on SC 9") is not only a
+    removal, and is left as compiled."""
+    if not text or not _REMOVAL_RE.search(text) or _PUTS_RE.search(text):
+        return change_set, []
+    keys = {"bus": "busses", "output": "outputs"}
+    infos: list[str] = []
+    modify = []
+    for entry in change_set.get("modify") or []:
+        kind = entry.get("object")
+        fields = entry.get("fields") or {}
+        socket_fields = [f for f in _SOCKET_FIELDS.get(kind, ()) if f in fields]
+        old = (base.get(keys.get(kind, ""), {}) or {}).get(entry.get("name")) if socket_fields else None
+        if not socket_fields or not isinstance(old, dict):
+            modify.append(entry)
+            continue
+        new = {**copy.deepcopy(old), **{f: copy.deepcopy(fields[f]) for f in socket_fields}}
+        gained = _sockets_of(kind, new) - _sockets_of(kind, old)
+        if not gained:
+            modify.append(entry)
+            continue
+        fields = {**fields, **{f: _without(fields[f], gained) for f in socket_fields}}
+        modify.append({**entry, "fields": fields})
+        shown = ", ".join(input_list.format_socket(g, n) for g, n in sorted(gained))
+        infos.append(f"{kind} {entry.get('name')!r}: the change asks only to remove, so {shown}, which the "
+                     "compiled change would have added, is left off")
+    if not infos:
+        return change_set, []
+    return {**change_set, "modify": modify}, infos
+
+
 def plan_patch(base: dict, change_set: dict, occupancy, *, allow_strips=None,
                console_model: str | None = None, presets=None, text: str | None = None,
                aes50_devices: dict | None = None, gain_texts=(), desk_objects: dict | None = None):
@@ -3157,6 +3333,8 @@ def plan_patch(base: dict, change_set: dict, occupancy, *, allow_strips=None,
     if desk_objects is not None:
         (base, change_set, adopted_infos, adopted_warnings, adopted_writes,
          adopted_changes, adopted_read) = adopt_desk_objects(base, change_set, desk_objects)
+    change_set, held_infos = hold_to_removal(base, change_set, text)
+    adopted_infos += held_infos
     merge = merge_change(base, change_set, occupancy=occupancy, console_model=console_model,
                          presets=presets, text=text, aes50_devices=aes50_devices,
                          gain_texts=gain_texts)
@@ -3169,7 +3347,7 @@ def plan_patch(base: dict, change_set: dict, occupancy, *, allow_strips=None,
     amendment.changes = adopted_changes + merge.changes + amendment.changes
     # A dropped bus's send, or a dropped group's tag, on a strip the plan has
     # no record of: written beside the change's own,
-    # journalled and undone like them -- unless the change is refused, when
+    # journaled and undone like them -- unless the change is refused, when
     # nothing is written at all.
     for target in adopted_writes:
         amendment.edit_extra.append(target)

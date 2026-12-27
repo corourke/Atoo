@@ -18,7 +18,7 @@ import pytest
 
 from atoo import generate, preset_expand
 from atoo.ai_provider import FakeProvider
-from atoo.input_list import parse_input_list, rows_feeding, stated_preset
+from atoo.input_list import ALL_COLUMNS, parse_input_list, rows_feeding, stated_preset
 from atoo.presets import PresetLibrary
 from atoo.verify_plan import verify_plan
 
@@ -97,7 +97,7 @@ def test_the_lists_preset_replaces_the_models_and_says_so_at_info():
     assert kick["processing"]["preset"] == "kick-in"
     assert kick["provenance"]["preset"] == "Input list preset column: 'kick-in' (Kick)"
     info = [f for f in findings if f.code == "reply.preset-from-input-list"]
-    assert len(info) == 1 and info[0].severity.value == "info"
+    assert len(info) == 1 and info[0].severity.value == "note"
     assert "'Snare'" in info[0].message and "'kick-in'" in info[0].message
     # A row stating none leaves the model's choice alone.
     assert _ch(plan, "Snare")["processing"]["preset"] == "Snare"
@@ -235,9 +235,9 @@ def test_saving_a_preset_adds_the_column_only_when_one_is_set(tmp_path, home):
     csv = "patch,name,category,type,model,phantom,notes\nLCL 1,Kick,drums,Mic,,FALSE,\n"
     directory = _bundle(tmp_path, csv)
     with fastapi_testclient.TestClient(create_app(initial_bundle=str(directory))) as c:
-        # The canonical columns, then the desk sheets' three.
-        assert c.get("/api/build/sources").json()["input_list"]["columns"][-5:] == \
-            ["preset", "notes", "channel", "dca", "mute_group"]
+        # Every column, in the one order: preset after phantom.
+        assert c.get("/api/build/sources").json()["input_list"]["columns"] == \
+            list(ALL_COLUMNS)
         # An edit that sets no preset leaves the header as it was.
         assert _save(c, directory, [{"line": 0, "values": {"model": "D6", "preset": ""}}]) \
             .status_code == 200
@@ -247,8 +247,8 @@ def test_saving_a_preset_adds_the_column_only_when_one_is_set(tmp_path, home):
         assert r.status_code == 200, r.json()
         assert r.json()["input_list"]["rows"][0]["preset"] == "Kick In"
     assert (directory / "input.csv").read_text().splitlines() == [
-        "patch,name,category,type,model,phantom,notes,preset",
-        "LCL 1,Kick,drums,Mic,D6,FALSE,,Kick In"]
+        "patch,name,category,type,model,phantom,preset,notes",
+        "LCL 1,Kick,drums,Mic,D6,FALSE,Kick In,"]
 
 
 def test_the_page_draws_the_preset_chooser(tmp_path, home):
@@ -257,5 +257,6 @@ def test_the_page_draws_the_preset_chooser(tmp_path, home):
         html = c.get("/").text
     assert '"/api/build/presets"' in js
     assert '"input-preset-options"' in js and '"input-preset-note"' in js
-    assert '"phantom", "preset", "notes"' in js
+    # The page's columns are the server's, not a copy of them.
+    assert "inputColumns = (source && source.columns)" in js and "preset: [" in js
     assert 'id="input-preset-options"' in html and ">Preset</th>" in html

@@ -426,7 +426,11 @@ def test_the_repair_for_what_was_left_out_asks_for_that_section_only_and_joins_i
 
 def test_a_section_repair_naming_what_the_show_does_not_have_is_refused_and_the_first_stands():
     bad = {**WEDGE, "members": {"channels": ["Kazoo"]}}           # no such channel on this show
-    plan, infos, _ = build_quartet(quartet(*GROUP_OPS), quartet(bad))
+    # the wedge's members left unstated, so code has none of its own to set (`with_stated_members`)
+    infos = []
+    plan = intent_build.generate_plan(
+        QUARTET.replace("Wedge A: voice channels route to bus pre-fader", "Wedge A: pre-fader"), QUARTET_CSV,
+        provider=Scripted(quartet(*GROUP_OPS), quartet(bad)), console_model="wing-compact", infos=infos)
     assert set(plan["busses"]) == {"Room Verb"}
     assert any("so the first stands" in line for line in infos)
 
@@ -473,7 +477,7 @@ def test_a_stereo_side_matches_only_the_same_side_and_never_the_mono_row():
 
 
 def test_a_name_that_matches_no_row_or_several_is_left_for_the_compile_to_refuse():
-    rows = intent_build.input_list.parse_input_list(NEAR_CSV + ",Gtr  1,strings,DI,,FALSE,\n")
+    rows = intent_build.input_list.parse_input_list(NEAR_CSV + ",Gtr-1,strings,DI,,FALSE,\n")
     intent_, infos = intent_build.resolve_row_names(quartet(
         {"op": "drop", "object": "channel", "name": "Guitar 1", "quote": "q"},
         {"op": "add_channel", "name": "Banjo"}), rows)
@@ -578,7 +582,11 @@ def test_a_group_the_table_and_an_op_both_name_is_made_once_with_its_members_joi
     reply = quartet({"op": "add_group", "object": "mute_group", "name": "voices",
                      "members": {"channels": ["Cello"]}}, *GROUP_OPS[::2], WEDGE)
     reply["categories"] = [{"name": "Voice", "aliases": ["voice"], "mute_group": ["Voices"]}]
-    plan, infos, _ = build_quartet(reply)
+    # the conventions' own "Voices: all voice-category channels" would set its members (stated
+    # members), and Cello is no voice: this test is about the table and the op naming one group
+    infos = []
+    plan = intent_build.generate_plan(QUARTET.replace("- Voices: all voice-category channels\n", ""), QUARTET_CSV,
+                                      provider=Scripted(reply), console_model="wing-compact", infos=infos)
     assert [g for g in plan["mute_groups"] if g.casefold() == "voices"] == ["Voices"]
     assert set(next(c for c in plan["channels"] if c["name"] == "Cello")["mute_group"]) == {"Voices"}
     assert any("is already made by this show" in line for line in infos)
@@ -1375,3 +1383,184 @@ def test_a_stated_word_is_read_through_a_category_table_entry_before_its_family(
     intent_, _ = intent_build.with_stated_order({"ops": [], "categories": table},
                                                 "Patch order: singers, rhythm, guitars.", rows)
     assert intent_["ops"] == [{"op": "order", "categories": ["Vox", "Kit", "Bass", "Gtrs"]}]
+
+
+# -- an order of channels within a category -------------------------------------------------------
+
+WITHIN_CSV = """patch,name,category,type,model,phantom,notes
+LCL 1,Ivy,Vox,Mic,SM58,FALSE,
+LCL 2,Rowan,Vox,Mic,SM58,FALSE,
+LCL 3,Gtr Mic,Rhythm,Mic,SM57,FALSE,
+LCL 5,Synth Pad L,Rhythm,DI,,FALSE,
+LCL 6,Synth Pad R,Rhythm,DI,,FALSE,
+LCL 7,Shaker,Rhythm,Mic,SM57,FALSE,
+"""
+WITHIN_CONVENTIONS = ("Patch order: rhythm, then vocals.\nWithin rhythm: shaker, guitar mic, synth pad.\n"
+                      "Two inputs that are an L/R pair become one stereo channel, named without the L/R.\n")
+
+
+def build_within(conventions, *ops):
+    infos: list[str] = []
+    reply = {"name": "Build the duo", "ops": list(ops), "notes": [], "categories": []}
+    plan = intent_build.generate_plan(conventions, WITHIN_CSV, provider=FakeProvider(response=json.dumps(reply)),
+                                      console_model="wing-compact", infos=infos)
+    return plan, infos
+
+
+def test_a_stated_order_within_a_category_names_the_strips_nearly_and_a_pair_without_its_side():
+    plan, infos = build_within(WITHIN_CONVENTIONS)
+    assert by_strip(plan) == ["Shaker", "Gtr Mic", "Synth Pad", "Ivy", "Rowan"]
+    assert any(i.startswith("within their category, the channels Shaker, Gtr Mic, Synth Pad are first")
+               for i in infos)
+
+
+def test_the_replys_own_order_within_a_category_stands_and_a_pair_named_without_its_side_is_read():
+    reply_order = {"op": "order", "categories": ["rhythm", "vox"], "channels": ["synth pad", "guitar mic"]}
+    plan, infos = build_within(WITHIN_CONVENTIONS, reply_order)
+    assert by_strip(plan) == ["Synth Pad", "Gtr Mic", "Shaker", "Ivy", "Rowan"]
+    assert "the reply's order within a category names 'synth pad' as 'Synth Pad'" in infos   # the pair
+    assert any(i.startswith("the reply wrote 'guitar mic', which is the input list's 'Gtr Mic'") for i in infos)
+
+
+def test_a_within_line_naming_what_is_no_strip_or_no_category_changes_nothing():
+    rows = intent_build.input_list.parse_input_list(WITHIN_CSV)
+    order = {"op": "order", "categories": ["Rhythm", "Vox"]}
+    for conventions in ("Within rhythm: shaker, cowbell, guitar mic.",      # no Cowbell strip
+                        "Within reason: shaker, guitar mic.",                # "reason" is no category
+                        "Patch order: shaker, guitar mic."):                 # a category order's label
+        intent_, infos = intent_build.with_stated_within({"ops": [order], "categories": []}, conventions, rows)
+        assert intent_["ops"] == [order] and infos == [], conventions
+
+
+def test_with_no_order_op_a_within_line_leaves_the_lists_order():
+    rows = intent_build.input_list.parse_input_list(WITHIN_CSV)
+    intent_, infos = intent_build.with_stated_within({"ops": [], "categories": []},
+                                                     "Within rhythm: shaker, guitar mic.", rows)
+    assert intent_["ops"] == [] and infos == []
+
+
+# -- the members a bus, DCA or mute group line states ----------------------------------------------
+
+MEMBERS_CSV = """patch,name,category,type,model,phantom,notes
+LCL 1,Thump,Kit,Mic,Beta 91A,TRUE,
+LCL 2,Crack,Kit,Mic,SM57,FALSE,
+LCL 3,Low End,Bass,DI,J48,TRUE,
+LCL 4,Organ,Keys,DI,,FALSE,
+LCL 5,Ivy,Singers,Mic,SM58,FALSE,
+LCL 6,Rowan,Singers,Mic,SM58,FALSE,
+LCL 7,TB Mic,Talkback,Mic,SM58,FALSE,
+"""
+MEMBERS_CONVENTIONS = """## Busses
+- Drum Mon: all channels route to bus pre-fader at unity, mono, bus routes to a dedicated output, routed to Local outputs 1
+- Vox Mon: bass channels, keys channels and vocals channels route to bus pre-fader at unity, mono, routed to Local outputs 2
+
+## DCAs
+- Kit: all drums-category channels
+- Singers: every channel in the vocals category
+- Keys DCA should include every channel in the keys category.
+
+## Mute Groups
+- Singers: same membership as the Singers DCA
+"""
+
+
+def sends_to(plan, bus):
+    return {c["name"] for c in plan["channels"] if any(s["bus"] == bus for s in c.get("bus_sends") or [])}
+
+
+def in_group(plan, field, name):
+    return {c["name"] for c in plan["channels"] if name in (c.get(field) or [])}
+
+
+def build_members(conventions, *ops):
+    infos: list[str] = []
+    reply = {"name": "Build the trio", "ops": list(ops), "notes": [], "categories": []}
+    plan = intent_build.generate_plan(conventions, MEMBERS_CSV, provider=FakeProvider(response=json.dumps(reply)),
+                                      console_model="wing-compact", infos=infos)
+    return plan, infos
+
+
+DRUM_MON = {"op": "add_bus", "name": "Drum Mon", "mode": "pre", "stereo": False,
+            "members": {"categories": ["kit"]}, "to": {"output": {"group": "LCL", "first": 1}}}
+VOX_MON = {"op": "add_bus", "name": "Vox Mon", "mode": "pre", "stereo": False,
+           "members": {"categories": ["singers", "kit"]}, "to": {"output": {"group": "LCL", "first": 2}}}
+
+
+def test_a_bus_gets_the_members_its_line_states_by_category_and_all_channels_leaves_out_the_talkback():
+    plan, infos = build_members(MEMBERS_CONVENTIONS, DRUM_MON, VOX_MON)
+    assert sends_to(plan, "Drum Mon") == {"Thump", "Crack", "Low End", "Organ", "Ivy", "Rowan"}   # no TB Mic
+    assert sends_to(plan, "Vox Mon") == {"Low End", "Organ", "Ivy", "Rowan"}
+    said = [i for i in infos if i.startswith("bus 'Vox Mon': its members are")]
+    assert len(said) == 1
+    assert said[0].startswith("bus 'Vox Mon': its members are the categories Bass, Keys, Singers, as the conventions "
+                              "state ('Vox Mon: bass channels, keys channels and vocals channels route to bus")
+    assert said[0].endswith("filled by code; the reply's were the categories singers, kit")
+
+
+def test_a_dca_or_mute_group_the_reply_left_out_is_built_with_the_members_its_line_states():
+    plan, infos = build_members(MEMBERS_CONVENTIONS, DRUM_MON, VOX_MON)
+    assert in_group(plan, "dca", "Kit") == {"Thump", "Crack"}
+    assert in_group(plan, "dca", "Singers") == {"Ivy", "Rowan"}
+    assert in_group(plan, "dca", "Keys") == {"Organ"}                  # "Keys DCA should include ..."
+    assert in_group(plan, "mute_group", "Singers") == {"Ivy", "Rowan"}  # "same membership as ..."
+    assert any(i.startswith("DCA 'Kit' with the categories Kit, as the conventions state") and
+               i.endswith("filled by code: the reply did not make it") for i in infos)
+
+
+def test_a_reply_whose_members_already_match_is_left_alone():
+    same = {**VOX_MON, "members": {"categories": ["bass", "keys", "singers"]}}
+    intent_, infos = intent_build.with_stated_members(
+        {"ops": [DRUM_MON, same], "categories": []}, MEMBERS_CONVENTIONS.split("## DCAs")[0],
+        intent_build.input_list.parse_input_list(MEMBERS_CSV))
+    assert [op for op in intent_["ops"] if op["name"] == "Vox Mon"] == [same]
+    assert not [i for i in infos if "Vox Mon" in i]
+
+
+def test_a_line_naming_the_talkback_puts_it_in_and_a_line_keeping_a_strip_out_leaves_the_replys_members():
+    plan, infos = build_members(MEMBERS_CONVENTIONS + "\n## Notes\n- Add TB Mic to the Drum Mon.\n", DRUM_MON, VOX_MON)
+    assert "TB Mic" in sends_to(plan, "Drum Mon")
+    plan, infos = build_members(MEMBERS_CONVENTIONS + "\n## Notes\n- Thump is not in the Vox Mon mix.\n",
+                                DRUM_MON, VOX_MON)
+    assert sends_to(plan, "Vox Mon") == {"Thump", "Crack", "Ivy", "Rowan"}              # the reply's own
+    assert "bus 'Vox Mon': its members stay as the reply wrote them, since another line keeps Thump out of it" in infos
+
+
+def test_a_member_line_that_cannot_be_read_stays_the_replys():
+    rows = intent_build.input_list.parse_input_list(MEMBERS_CSV)
+    for text in ("- Drum Mon: whatever the drummer asks for on the day, pre-fader",
+                 "- Drum Mon: all channels except the talkback route to bus pre-fader",
+                 "- Drum Mon: hosts, MCs and pastors route to bus"):
+        intent_, infos = intent_build.with_stated_members({"ops": [DRUM_MON], "categories": []},
+                                                          "## Busses\n" + text + "\n", rows)
+        assert intent_["ops"] == [DRUM_MON] and infos == [], text
+
+
+def test_all_other_is_read_only_when_every_other_item_of_its_kind_can_be():
+    rows = intent_build.input_list.parse_input_list(MEMBERS_CSV)
+    readable = "## DCAs\n- Kit: all drums-category channels\n- Band: all other instruments\n"
+    intent_, _ = intent_build.with_stated_members({"ops": [], "categories": []}, readable, rows)
+    band = next(op for op in intent_["ops"] if op["name"] == "Band")
+    assert band["members"] == {"categories": ["Bass", "Keys", "Singers"], "channels": []}   # not Kit, not Talkback
+    unreadable = readable + "- Speech: hosts, MCs and pastors\n"
+    intent_, _ = intent_build.with_stated_members({"ops": [], "categories": []}, unreadable, rows)
+    assert not any(op["name"] == "Band" for op in intent_["ops"])
+
+
+def test_members_written_another_way_that_hold_the_same_strips_are_the_replys_and_nothing_is_said():
+    rows = intent_build.input_list.parse_input_list(MEMBERS_CSV)
+    by_name = {"op": "add_group", "object": "dca", "name": "Rhythm", "members": {"channels": ["Low End", "Organ"]}}
+    intent_, infos = intent_build.with_stated_members(
+        {"ops": [by_name], "categories": []}, "## DCAs\n- Rhythm: bass channels and Organ\n", rows)
+    assert intent_["ops"] == [by_name] and infos == []
+
+
+def test_a_part_that_is_neither_a_member_nor_a_setting_leaves_the_whole_line_to_the_reply():
+    rows = intent_build.input_list.parse_input_list(MEMBERS_CSV)
+    group = {"op": "add_group", "object": "mute_group", "name": "Wireless", "members": {"categories": ["singers"]}}
+    for text in ("- Wireless: every singer and lav.", "- Wireless: the singers and the podium mic, pre-fader"):
+        intent_, infos = intent_build.with_stated_members({"ops": [group], "categories": []},
+                                                          "## Mute Groups\n" + text + "\n", rows)
+        assert intent_["ops"] == [group] and infos == [], text
+    intent_, infos = intent_build.with_stated_members(
+        {"ops": [], "categories": []}, "## Busses\n- Strings Mon: the singers and Organ, pre-fader, on LCL 5\n", rows)
+    assert infos == []                                  # a bus is never built by code, only its members set

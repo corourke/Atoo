@@ -27,8 +27,8 @@ import csv
 import io
 from dataclasses import dataclass
 
-from atoo.input_list import (CANONICAL_COLUMNS, OLD_PATCH_COLUMN, ORDER_COLUMN,
-                                  PATCH_COLUMN, SHEET_COLUMNS, patch_column)
+from atoo import sheet_csv
+from atoo.input_list import ALL_COLUMNS
 
 
 class EditError(ValueError):
@@ -75,8 +75,6 @@ def replace_text(text: str, new_text: str) -> tuple[str, bool]:
 # The input list
 # ---------------------------------------------------------------------------
 
-_TRUE = {"true", "1", "yes"}
-_FALSE = {"false", "0", "no"}
 
 
 @dataclass(frozen=True)
@@ -90,54 +88,34 @@ class Record:
     values: dict
 
 
-def _split_records(text: str) -> list[tuple[str, str]]:
-    """``text`` cut into ``(record, terminator)`` pairs. A record runs
-    until its double quotes balance -- a ``""`` inside a quoted field is
-    two, so it never unbalances one -- and blank lines ride on the
-    terminator of the record before them, so every byte is somewhere."""
-    out: list[tuple[str, str]] = []
-    pending = ""
-    for line in text.splitlines(keepends=True):
-        content, term = _content(line), _terminator(line)
-        if pending:
-            pending += content
-            if pending.count('"') % 2 == 0:
-                out.append((pending, term))
-                pending = ""
-            else:
-                pending += term
+def _pairs(text: str) -> list[tuple[str, str, list]]:
+    """``text`` cut into ``(record, terminator, fields)``, as the engine
+    reads it (`sheet_csv.scan`: Python's `csv`). Blank lines
+    ride on the terminator of the record before them, so every byte is
+    somewhere and a blank line is never a row."""
+    out: list[tuple[str, str, list]] = []
+    for record in sheet_csv.scan(text):
+        if not record.fields and record.raw == "" and out:
+            raw, end, fields = out[-1]
+            out[-1] = (raw, end + record.end, fields)
             continue
-        if content == "" and out:
-            raw, end = out[-1]
-            out[-1] = (raw, end + line)
-            continue
-        if content.count('"') % 2:
-            pending = content + term
-            continue
-        out.append((content, term))
-    if pending:
-        out.append((pending, ""))
+        out.append((record.raw, record.end, record.fields))
     return out
-
-
-def _fields(raw: str) -> list[str]:
-    rows = list(csv.reader(io.StringIO(raw, newline="")))
-    return rows[0] if rows else []
 
 
 def read_records(text: str) -> tuple[list[str], list[Record], str]:
     """The header, the data records and the header's own line break --
     leniently: a file that `input_list.parse_input_list` refuses still
     reads here, so the page can show it and the operator can fix the row
-    the finding names."""
-    pairs = _split_records(text)
+    the finding names. The records are the ones the engine reads, one for
+    one (`sheet_csv`)."""
+    pairs = _pairs(text)
     if not pairs:
         return [], [], "\n"
-    header_raw, header_end = pairs[0]
-    header = [name.lstrip("﻿").strip() for name in _fields(header_raw)]
+    _header_raw, header_end, header_fields = pairs[0]
+    header = [sheet_csv.header_name(name) for name in header_fields]
     records = []
-    for raw, end in pairs[1:]:
-        fields = _fields(raw)
+    for raw, end, fields in pairs[1:]:
         values = {column: (fields[i] if i < len(fields) else "") for i, column in enumerate(header)}
         records.append(Record(raw, end, values))
     return header, records, header_end
@@ -146,35 +124,17 @@ def read_records(text: str) -> tuple[list[str], list[Record], str]:
 def phantom_value(raw: str) -> "bool | None":
     """What an input list's phantom cell says: True, False, or None for a
     spelling `input_list` would refuse."""
-    text = (raw or "").strip().lower()
-    if text in _TRUE:
-        return True
-    if text in _FALSE:
-        return False
-    return None
+    return sheet_csv.parse_bool(raw)
 
 
 def _format_row(values: list[str]) -> str:
     buffer = io.StringIO()
-    csv.writer(buffer, lineterminator="").writerow(values)
+    csv.writer(buffer, lineterminator="").writerow([sheet_csv.cell_out(v) for v in values])
     return buffer.getvalue()
 
 
-def _as_file_columns(values, own_patch: str) -> dict:
-    """The page's ``values`` with the patch, sent as `patch` (or `socket`,
-    from a page older than the rename), under ``own_patch`` -- the name
-    the file's own header gives that column."""
-    out = {}
-    for key, value in (values or {}).items():
-        if key in (PATCH_COLUMN, OLD_PATCH_COLUMN):
-            if key != own_patch and own_patch in (values or {}):
-                continue        # the file's own name, sent too, wins
-            key = own_patch
-        out[key] = value
-    return out
-
-
-def splice_input_list(text: str, rows: list[dict]) -> tuple[str, dict]:
+def splice_input_list(text: str, rows: list[dict], *, record_count: "int | None" = None
+                      ) -> tuple[str, dict]:
     """``text`` with its data rows replaced by ``rows``, touching only the
     rows that changed.
 
@@ -186,28 +146,26 @@ def splice_input_list(text: str, rows: list[dict]) -> tuple[str, dict]:
     the file already says keeps its exact text. A record no row names is
     removed.
 
-    The patch column is `patch` in ``values`` whatever the file calls it: a file headed `socket` -- every list written before
-    2026-09-28 -- has the value written into its `socket` column, and its
-    header is left exactly as it was. `socket` in ``values`` is read the
-    same way.
+    ``values`` may hold any column of `input_list.ALL_COLUMNS`, the one
+    definition of the file's columns. A value for one the
+    header does not have adds that column at its place in that order
+    (every row then gains a field); the header's own order is otherwise
+    kept. The returned summary says what happened: ``{"changed": [...],
+    "added": n, "removed": n, "columns_added": [...]}``.
 
-    A value for a canonical column the header does not have adds that
-    column at the end of the header (every row then gains a field) --
-    except `order`, which is added first, where a new file has it. The
-    returned summary says what happened: ``{"changed": [...], "added":
-    n, "removed": n, "columns_added": [...]}``.
+    ``record_count`` is how many records the page read: a
+    record no row names is removed only when the page saw it, so a Save
+    whose count is not the file's refuses and writes nothing.
     """
     header, _records, _end = read_records(text)
     if not header:
         raise EditError("the input list has no header row -- it is empty")
-    own_patch = patch_column(header)
-    rows = [dict(row, values=_as_file_columns(row.get("values"), own_patch))
-            for row in rows or []]
-    known = set(CANONICAL_COLUMNS) | set(SHEET_COLUMNS) | {own_patch}
-    return splice_rows(text, rows, known, lead=ORDER_COLUMN)
+    return splice_rows(text, list(rows or []), set(ALL_COLUMNS), order=ALL_COLUMNS,
+                       name="input.csv", record_count=record_count)
 
 
-def splice_bus_sheet(text: "str | None", rows: list[dict]) -> tuple[str, dict]:
+def splice_bus_sheet(text: "str | None", rows: list[dict], *,
+                     record_count: "int | None" = None) -> tuple[str, dict]:
     """`busses.csv` with its rows replaced by ``rows``, as `splice_input_list`
     does for the input list: an untouched row keeps its exact text, a changed
     one is rewritten in the file's own column order, a column the page sends
@@ -221,28 +179,73 @@ def splice_bus_sheet(text: "str | None", rows: list[dict]) -> tuple[str, dict]:
     header, _records, _end = read_records(text)
     if not header:
         raise EditError("busses.csv has no header row -- it is empty")
-    return splice_rows(text, rows, set(BUS_COLUMNS) | set(header))
+    return splice_rows(text, rows, set(BUS_COLUMNS) | set(header), name="busses.csv",
+                       record_count=record_count)
 
 
-def splice_rows(text: str, rows: list[dict], known: set, *, lead: "str | None" = None
+def splice_sheet(text: "str | None", table: list[dict], columns: tuple, *,
+                 name: str) -> str:
+    """`outputs.csv` or `user.csv` with its rows replaced by ``table``, as the
+    bus sheet is spliced: ``{"line": i, "values": {...}}`` for
+    record ``i`` of the file (``{}`` keeps it to the byte), ``{"line": None,
+    ...}`` for a new row; a record no entry names goes. ``values`` are keyed by
+    the sheet's own lower-case ``columns`` and written under the header's own
+    spelling, so a BOM, CRLF, a column the sheet does not know and an
+    untouched row's quoting all stay as they were. With no file (``text``
+    None or blank), one is made with ``columns`` as its header. Raises
+    `EditError` for a file with a cell `csv` cannot read, naming the line."""
+    if not (text or "").strip():
+        text = ",".join(columns) + "\n"
+    header, _records, _end = read_records(text)
+    spelled = {column.strip().lower(): column for column in header}
+    rows = [{"line": entry.get("line"),
+             "values": {spelled.get(c, c): v for c, v in (entry.get("values") or {}).items()}}
+            for entry in table]
+    new_text, _summary = splice_rows(text, rows, set(columns) | set(header), name=name)
+    return new_text
+
+
+def splice_rows(text: str, rows: list[dict], known: set, *, order: "tuple | None" = None,
+                name: str = "the sheet", record_count: "int | None" = None
                 ) -> tuple[str, dict]:
     """The splice both sheets share: ``rows`` are the page's table in order,
     ``{"line": i | None, "values": {...}}``; ``known`` the columns a row may
-    write; ``lead`` a column that, added, goes first rather than last."""
+    write; ``order`` the columns' own order, which an added column takes its
+    place in (after the last column of the header that comes before it).
+    Without it an added column goes at the end.
+
+    Nothing is written unless every record is accounted for:
+    a file with a cell `csv` cannot read is refused, naming the line
+    (`sheet_csv.check`), and so is a page whose ``record_count`` is not the
+    number of records the file has -- a record no row names is removed, so
+    the page must have seen it."""
+    problem = sheet_csv.check(text, name)
+    if problem:
+        raise EditError(problem.rstrip("."))
     nl = newline_of(text)
     header, records, header_end = read_records(text)
+    if record_count is not None and record_count != len(records):
+        raise EditError(
+            f"the page read {record_count} row(s) of {name}, but the file has {len(records)}, "
+            "so saving would remove rows the page never showed -- reload the page and make "
+            "the change again")
     columns_added = []
     for row in rows:
         for column, value in (row.get("values") or {}).items():
             if column in known and column not in header \
                     and column not in columns_added and (value or "").strip():
                 columns_added.append(column)
-    # `order` leads, as it does in a new file (FR-1.1: the band's own
-    # numbering is the first thing read down the sheet). Adding a column
-    # rewrites every row anyway, so putting it first costs nothing more;
-    # any other new column goes at the end, as before.
-    first = [c for c in columns_added if c == lead]
-    new_header = first + header + [c for c in columns_added if c != lead]
+    # An added column goes at its place in the file's own order (`order`):
+    # `order` first, a `preset` beside `phantom`. Adding a column rewrites
+    # every row anyway, so its place costs nothing more.
+    new_header = list(header)
+    for column in columns_added:
+        if order is None or column not in order:
+            new_header.append(column)
+            continue
+        rank = order.index(column)
+        before = [i for i, c in enumerate(new_header) if c in order and order.index(c) < rank]
+        new_header.insert(before[-1] + 1 if before else 0, column)
 
     out_rows: list[tuple[str, str]] = []  # (record text, its own terminator or "")
     changed, added, used, order = [], 0, set(), []
@@ -279,7 +282,11 @@ def splice_rows(text: str, rows: list[dict], known: set, *, lead: "str | None" =
     removed = len(records) - len(used)
     moved = order != sorted(order)
 
-    head = _format_row(new_header) if columns_added else _split_records(text)[0][0]
+    head = _pairs(text)[0][0]
+    if columns_added:
+        # The rebuilt header keeps the file's byte-order mark: Excel needs it
+        # to reopen the sheet without garbling accents.
+        head = ("\ufeff" if text.startswith("\ufeff") else "") + _format_row(new_header)
     entries = [(head, header_end)] + out_rows
     pieces = []
     for raw, end in entries:

@@ -373,3 +373,18 @@ def test_ui_with_no_console_anywhere_seeds_nothing(
     assert app.state.console_defaults["address"] is None
     out = capsys.readouterr().out
     assert "Console: none configured" in out and " from " not in out.split("Console:")[1]
+
+
+def test_ui_console_points_the_page_at_that_desk(
+        connected, fake_home, monkeypatch, stub_ui_server, capsys):
+    """`atoo ui --console ADDRESS` opens the page pointed at that desk, the
+    flag beating the variable as it does for every command (item 1). The console's port still comes from where it did; `--port` is
+    the page's, so the resolver that reads `args.console` never sees this
+    flag."""
+    monkeypatch.setenv("ATOO_CONSOLE", "192.0.2.17")
+    monkeypatch.setenv("ATOO_CONSOLE_PORT", "9999")
+    assert main(["ui", "--no-browser", "--port", "0", "--console", "192.0.2.40"]) == 0
+    app, (_host, served_port) = stub_ui_server[0]
+    assert app.state.console_defaults["address"] == "192.0.2.40"
+    assert app.state.console_defaults["address_source"] == "--console"
+    assert app.state.console_defaults["port"] == 9999 and served_port != 9999

@@ -233,7 +233,7 @@ def test_build_04_serves_the_table(show):
     page still asks for the sheet and draws its table."""
     js = show.get("/static/setup.js").text
     for wanted in ('fetch("/api/build/user-sheet")', '"/api/build/user-sheet/check"',
-                   '"/api/build/user-sheet/save"', 'id="plan-user-table"', "Save user.csv",
+                   '"/api/build/user-sheet/save"', 'id: "plan-user-table"', "Save user.csv",
                    "Add a slot"):
         assert wanted in js, wanted
     assert "#plan-user-table" in show.get("/static/styles.css").text

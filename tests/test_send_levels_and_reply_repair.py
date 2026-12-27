@@ -112,7 +112,7 @@ def test_a_reply_whose_sends_omit_level_db_gets_unity_on_every_send_and_says_so(
 
     info = [d for d in _codes(plan) if d.code == inferred.CODE_SEND_LEVEL]
     assert {d.where for d in info} == {"busses[Drums]", "busses[VOX Reverb]"}
-    assert all(d.severity.name == "INFO" for d in info)
+    assert all(d.severity.name == "NOTE" for d in info)
     assert "0 dB" in info[0].message and "-144" in info[0].message
 
 

@@ -36,12 +36,9 @@
   // The shell's contract, for the renderer's editable Input cells (step
   // 02's editor, `inputEditor`); null only if shell.js did not load.
   const SP_ = window.Atoo || null;
-
-  function esc(s) {
-    const div = document.createElement("div");
-    div.textContent = s == null ? "" : String(s);
-    return div.innerHTML;
-  }
+  // Markup is built as elements: `h(tag, attrs, ...children)`.
+  const h = SP_.h;
+  const frag = SP_.frag;
 
   // ---- Descriptive helpers -- same grouping/labeling ideas as
   // render.py's _source_desc/_processing_desc/_bus_send_desc/_socket_desc/
@@ -140,11 +137,10 @@
   }
 
   // An input-list row's patch cell. The server names it `patch` whatever
-  // the file's header says; `socket` is read too, for a payload from
-  // .
+  // the file's header says.
   function patchOf(values) {
     if (!values) return "";
-    return values.patch != null ? values.patch : (values.socket || "");
+    return values.patch != null ? values.patch : "";
   }
 
   function patchDesc(patch) {
@@ -173,25 +169,6 @@
     mute_group: "Mute group", bus_sends: "Bus sends", fader: "Fader",
   };
 
-  function renderProvenance(prov) {
-    if (prov == null) return "";
-    if (typeof prov === "string") {
-      // One sentence for the whole object (a bus, an output): still behind
-      // the same disclosure, so every row's detail reads the same way.
-      return prov ? '<details class="setup-provenance"><summary>Provenance</summary>' +
-        `<p class="setup-provenance-line">${esc(prov)}</p></details>` : "";
-    }
-    const keys = Object.keys(prov);
-    if (!keys.length) return "";
-    let rows = "";
-    for (const k of keys) {
-      const label = PROVENANCE_LABELS[k] || k;
-      rows += `<dt>${esc(label)}</dt><dd>${esc(prov[k])}</dd>`;
-    }
-    return `<details class="setup-provenance"><summary>Provenance</summary>` +
-      `<dl class="setup-kv">${rows}</dl></details>`;
-  }
-
   // ---- Channels / busses / outputs, as tables (version H) ---------
   //
   // Per version H, the step for Plan output
@@ -216,21 +193,6 @@
       .toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
   }
 
-  function rowOpen(kind, name, cls, extra) {
-    const id = cardId(kind, name);
-    // A strip this build changed is marked (`changeRowClass`).
-    return `<tr class="row-primary${cls ? " " + cls : ""}${changeRowClass(id)}" id="${esc(id)}" data-step="plan" ` +
-      `data-kind="${esc(kind)}" data-name="${esc(name)}"${extra || ""}>`;
-  }
-
-  function expandCell(kind, name) {
-    const id = cardId(kind, name);
-    return `<td class="col-expand"><button type="button" class="row-expand-btn" ` +
-      `aria-expanded="false" aria-controls="${esc(id)}-detail" ` +
-      `aria-label="${esc(name)} — show details"><span class="chevron" aria-hidden="true">&#9656;</span>` +
-      "</button></td>";
-  }
-
   // A stereo channel (stereo channels are
   // visible): the source is linked as a pair, which is what apply writes
   // (`source.stereo` -> the socket's mode "ST"), or the plan patches it
@@ -239,119 +201,6 @@
     return !!((ch.source && ch.source.stereo) || (ch.patch && (ch.patch.sockets || []).length > 1));
   }
 
-  function stBadge(ch, partner) {
-    const title = partner
-      ? `The second input of ${ch.name}: the same stereo channel as the row above`
-      : `Stereo channel: this row and the next are one stereo strip, ${ch.name}`;
-    return `<span class="prop ct-st" title="${esc(title)}">` +
-      `${partner ? "&#8627; ST" : "ST"}</span>`;
-  }
-
-  // The plan's Phantom column: 48V as apply will write it
-  // (`channel.source.phantom`), not the input list's own tick.
-  function phantomCell(ch) {
-    const on = !!(ch && ch.source && ch.source.phantom);
-    return `<td class="cell-plan col-plan-phantom">${on
-      ? '<span class="prop" title="Phantom power (48V) on: the plan sets it on this ' +
-        'channel\'s socket">48V</span>'
-      : '<span class="setup-dim" title="Phantom power off">—</span>'}</td>`;
-  }
-
-  // Step 04's Notes icon: step 02's own (`inputEditor.noteIcon`), and a
-  // click opens step 02's own popup on that row (`inputEditor.editNote`).
-  function noteButton(row, extraCls) {
-    const editor = SP_ && SP_.inputEditor;
-    const text = (row.values && row.values.notes) || "";
-    const has = String(text).trim() !== "";
-    const icon = editor && editor.noteIcon ? editor.noteIcon(text) : "";
-    return `<button type="button" class="btn-icon note-btn${has ? " has-note" : ""}${extraCls ? " " + extraCls : ""}" ` +
-      `data-note-key="${esc(row.key)}" title="${esc(has ? text : "Add a note")}" ` +
-      `aria-label="${esc(has ? "Edit note: " + text : "Add a note")}">${icon}</button>`;
-  }
-
-  // The Findings column: filled by paintFindingBadges from the dock.
-  function findingsCell(id) {
-    return `<td class="col-findings" data-findings-for="${esc(id)}"></td>`;
-  }
-
-  function detailRow(kind, name, colspan, inner) {
-    return `<tr class="row-detail" id="${esc(cardId(kind, name))}-detail" hidden>` +
-      `<td colspan="${colspan}"><div class="row-detail-inner">${inner}</div></td></tr>`;
-  }
-
-  function kv(pairs) {
-    const rows = pairs.filter((p) => p).map(([dt, dd]) => `<dt>${esc(dt)}</dt><dd>${dd}</dd>`).join("");
-    return rows ? `<dl class="setup-kv">${rows}</dl>` : "";
-  }
-
-  const DASH = '<span class="setup-dim">—</span>';
-
-  function listOrDash(list) {
-    return list && list.length ? esc(list.join(", ")) : DASH;
-  }
-
-  // The colour the desk will show: the chip, the desk's own name and its
-  // 1..18 index (`channel_display.colour`, from console_facts). A colour
-  // the desk does not have is said, not guessed at -- apply leaves it
-  // unwritten.
-  function colourDesc(colour) {
-    if (!colour) return DASH;
-    if (colour.index == null) {
-      return '<span class="colour-chip colour-unknown"></span>' +
-        `${esc(colour.stated)} <span class="setup-dim">— not a desk color; not written</span>`;
-    }
-    const name = colour.name || colour.stated || "";
-    return `<span class="colour-chip" data-colour="${esc(String(name).toLowerCase())}"></span>` +
-      `${esc(name)} <span class="readout">col ${esc(colour.index)}</span>`;
-  }
-
-  // The desk number that heads a row -- "3", "Aux 3", "B3", "M1", "MX1",
-  // always as the server labelled it (`channel_display.label`,
-  // `bus_display.label`, `output_display.label`, from apply's own
-  // numbering), never worked out here. Painted the colour the plan will
-  // set on that object when it states one the desk has; neutral when it
-  // states none, or one the desk does not have (apply writes nothing
-  // then). The tooltip names the colour. `sub` is a stereo pair's second
-  // socket: the same strip, drawn quieter.
-  function numChip(label, colour, noColourNote, sub) {
-    if (label == null || label === "") return DASH;
-    const cls = "ch-num num-chip" + (sub ? " num-chip-sub" : "");
-    let attr = "";
-    let title;
-    if (colour && colour.index != null && colour.name) {
-      attr = ` data-colour="${esc(String(colour.name).toLowerCase())}"`;
-      title = `Color: ${colour.name} (col ${colour.index})`;
-    } else if (colour && colour.stated) {
-      title = `Color: ${colour.stated} is not a desk color; not written`;
-    } else {
-      title = noColourNote || "Color: none in the plan";
-    }
-    if (sub) title += " — the second socket of this stereo pair";
-    return `<span class="${cls}"${attr} title="${esc(title)}">${esc(label)}</span>`;
-  }
-
-  // Where the name lands on the desk (`channel_display.name_home`, from
-  // apply.source_name_link -- the rule the write uses). With `clink` on,
-  // the socket carries it and the strip inherits.
-  function writtenToDesc(ch, home) {
-    if (!home) return DASH;
-    const codes = (home.addresses || []).map((a) => `<code>${esc(a)}</code>`).join(" and ");
-    const strip = (ch.bank === "aux" ? "aux " : "strip ") + esc(ch.channel);
-    if (home.linked) {
-      return `${codes} — the socket, not the strip; ${strip} inherits it ` +
-        '(<code>clink</code> = 1, "Link Customization to Source")';
-    }
-    let text = `${codes} — the strip itself (<code>clink</code> = 0: ${esc(home.why || "")})`;
-    if (home.shared_with && home.shared_with.length > 1) {
-      text += `; the socket is labeled for all of ${esc(home.shared_with.join(", "))}`;
-    }
-    return text;
-  }
-
-  function sendsDesc(ch) {
-    const bits = (ch.bus_sends || []).map(busSendDesc);
-    return bits.length ? esc(bits.join(", ")) : DASH;
-  }
 
   // Everything the processing block states beyond HPF and preset, which
   // have lines of their own -- the same words processingDesc gives.
@@ -360,38 +209,174 @@
     return processingDesc(Object.assign({}, processing, { hpf_hz: null, preset: null }));
   }
 
-  function channelDetail(ch, display, row, editable) {
+  // ---- Elements for the plan's tables -------------------------
+  //
+  // Every table on this step is built as elements (`window.Atoo.h`): a value
+  // is only ever a text node or an attribute value.
+
+  const dashEl = () => h("span", { class: "setup-dim" }, "—");
+
+  function kvEl(pairs, cls) {
+    const rows = pairs.filter((p) => p);
+    return rows.length
+      ? h("dl", { class: cls || "setup-kv" }, rows.map(([dt, dd]) => [h("dt", null, dt), h("dd", null, dd)]))
+      : null;
+  }
+
+  function listOrDashEl(list) {
+    return list && list.length ? list.join(", ") : dashEl();
+  }
+
+  function provenanceEl(prov) {
+    if (prov == null) return null;
+    if (typeof prov === "string") {
+      return prov ? h("details", { class: "setup-provenance" }, h("summary", null, "Provenance"),
+        h("p", { class: "setup-provenance-line" }, prov)) : null;
+    }
+    const keys = Object.keys(prov);
+    if (!keys.length) return null;
+    return h("details", { class: "setup-provenance" }, h("summary", null, "Provenance"),
+      h("dl", { class: "setup-kv" }, keys.map((k) => [h("dt", null, PROVENANCE_LABELS[k] || k),
+        h("dd", null, prov[k])])));
+  }
+
+  function rowEl(kind, name, cls, attrs, ...cells) {
+    const id = cardId(kind, name);
+    return h("tr", Object.assign({
+      class: "row-primary" + (cls ? " " + cls : "") + changeRowClass(id), id: id,
+      "data-step": "plan", "data-kind": kind, "data-name": name,
+    }, attrs || {}), cells);
+  }
+
+  function expandCellEl(kind, name) {
+    const id = cardId(kind, name);
+    return h("td", { class: "col-expand" },
+      h("button", { type: "button", class: "row-expand-btn", "aria-expanded": "false",
+                    "aria-controls": id + "-detail", "aria-label": `${name} — show details` },
+        h("span", { class: "chevron", "aria-hidden": "true" }, "▸")));
+  }
+
+  function stBadgeEl(ch, partner) {
+    const title = partner
+      ? `The second input of ${ch.name}: the same stereo channel as the row above`
+      : `Stereo channel: this row and the next are one stereo strip, ${ch.name}`;
+    return h("span", { class: "prop ct-st", title: title }, partner ? "↳ ST" : "ST");
+  }
+
+  function noteButtonEl(row, extraCls) {
+    const text = (row.values && row.values.notes) || "";
+    const has = String(text).trim() !== "";
+    return h("button", {
+      type: "button",
+      class: `btn-icon note-btn${has ? " has-note" : ""}${extraCls ? " " + extraCls : ""}`,
+      "data-note-key": row.key, title: has ? text : "Add a note",
+      "aria-label": has ? "Edit note: " + text : "Add a note",
+    }, SP_ && SP_.noteIconNode ? SP_.noteIconNode(text) : null);
+  }
+
+  const findingsCellEl = (id) => h("td", { class: "col-findings", "data-findings-for": id });
+
+  function detailRowEl(kind, name, colspan, ...inner) {
+    return h("tr", { class: "row-detail", id: cardId(kind, name) + "-detail", hidden: true },
+      h("td", { colspan: colspan }, h("div", { class: "row-detail-inner" }, inner)));
+  }
+
+  function colourEl(colour) {
+    if (!colour) return dashEl();
+    if (colour.index == null) {
+      return frag(h("span", { class: "colour-chip colour-unknown" }), colour.stated, " ",
+        h("span", { class: "setup-dim" }, "— not a desk color; not written"));
+    }
+    const name = colour.name || colour.stated || "";
+    return frag(h("span", { class: "colour-chip", "data-colour": String(name).toLowerCase() }),
+      name, " ", h("span", { class: "readout" }, `col ${colour.index}`));
+  }
+
+  // The desk number that heads a row -- "3", "Aux 3", "B3", "M1", "MX1",
+  // always as the server labelled it (`channel_display.label`,
+  // `bus_display.label`, `output_display.label`), never worked out here.
+  // Painted the color the plan will set when it states one the desk has;
+  // neutral otherwise, and the tooltip says which. `sub` is a stereo pair's
+  // second socket: the same strip, drawn quieter.
+  function numChipEl(label, colour, noColourNote, sub) {
+    if (label == null || label === "") return dashEl();
+    let title;
+    let named = null;
+    if (colour && colour.index != null && colour.name) {
+      named = String(colour.name).toLowerCase();
+      title = `Color: ${colour.name} (col ${colour.index})`;
+    } else if (colour && colour.stated) {
+      title = `Color: ${colour.stated} is not a desk color; not written`;
+    } else {
+      title = noColourNote || "Color: none in the plan";
+    }
+    if (sub) title += " — the second socket of this stereo pair";
+    return h("span", { class: "ch-num num-chip" + (sub ? " num-chip-sub" : ""), "data-colour": named,
+                       title: title }, label);
+  }
+
+  function changeChipEl(id) {
+    const strip = changeMarks[id];
+    if (!strip) return null;
+    const unasked = strip.severity === "WARNING";
+    const kind = String(strip.kind || "changed");
+    return h("span", { class: `state chg-state${unasked ? " is-warn" : ""}`,
+      title: (unasked ? "Not asked for: " : "Since the last build: ") + (strip.summary || kind) +
+        (strip.reason ? " -- " + strip.reason : "") }, kind.charAt(0).toUpperCase() + kind.slice(1));
+  }
+
+  function writtenToEl(ch, home) {
+    if (!home) return dashEl();
+    const codes = [];
+    (home.addresses || []).forEach((a, i) => { if (i) codes.push(" and "); codes.push(h("code", null, a)); });
+    const strip = (ch.bank === "aux" ? "aux " : "strip ") + ch.channel;
+    if (home.linked) {
+      return frag(codes, ` — the socket, not the strip; ${strip} inherits it (`, h("code", null, "clink"),
+        ' = 1, "Link Customization to Source")');
+    }
+    return frag(codes, " — the strip itself (", h("code", null, "clink"), ` = 0: ${home.why || ""})`,
+      home.shared_with && home.shared_with.length > 1
+        ? `; the socket is labeled for all of ${home.shared_with.join(", ")}` : null);
+  }
+
+  function sendsEl(ch) {
+    const bits = (ch.bus_sends || []).map(busSendDesc);
+    return bits.length ? bits.join(", ") : dashEl();
+  }
+
+  function channelDetail(ch, display) {
     const p = ch.processing || {};
     const rest = processingRest(p);
     const mains = (ch.main_routes || []).map((r) => "Main " + r.index).join(", ");
-    const nameLine = ch.color ? `${esc(ch.name)} <span class="setup-tag">[${esc(ch.color)}]</span>` : esc(ch.name);
-    const first = kv([
-      ["HPF", p.hpf_hz != null ? `<span class="readout">${esc(p.hpf_hz)} Hz</span>` : DASH],
-      ["Preset", p.preset ? esc(p.preset + presetCount(p)) : DASH],
-      rest !== "-" ? ["Processing", esc(rest)] : null,
-      ["Fader", ch.fader ? `<span class="readout">${esc(faderDesc(ch.fader))}</span>` : DASH],
-      ["Color", colourDesc(display.colour)],
-      ["Sends", sendsDesc(ch)],
-      mains ? ["Direct route", esc(mains)] : null,
-    ]);
-    const second = kv([
-      ["Strip", `${numChip(display.label, display.colour)} ${nameLine}`],
-      ["Source", esc(sourceDesc(ch.source))],
-      ["Patch", esc(patchDesc(ch.patch))],
-      // The alternate input, only when the plan states one
-      // (a plan built before it has no `alt_patch` at all).
-      ch.alt_patch ? ["Alternate", esc(patchDesc(ch.alt_patch))] : null,
-      ["Written to", writtenToDesc(ch, display.name_home)],
-    ]);
-    return first + second + renderProvenance(ch.provenance);
+    const nameLine = ch.color ? frag(ch.name, " ", h("span", { class: "setup-tag" }, `[${ch.color}]`)) : ch.name;
+    return frag(
+      kvEl([
+        ["HPF", p.hpf_hz != null ? h("span", { class: "readout" }, `${p.hpf_hz} Hz`) : dashEl()],
+        ["Preset", p.preset ? p.preset + presetCount(p) : dashEl()],
+        rest !== "-" ? ["Processing", rest] : null,
+        ["Fader", ch.fader ? h("span", { class: "readout" }, faderDesc(ch.fader)) : dashEl()],
+        ["Color", colourEl(display.colour)],
+        ["Sends", sendsEl(ch)],
+        mains ? ["Direct route", mains] : null,
+      ]),
+      kvEl([
+        ["Strip", frag(numChipEl(display.label, display.colour), " ", nameLine)],
+        ["Source", sourceDesc(ch.source)],
+        ["Patch", patchDesc(ch.patch)],
+        // The alternate input, only when the plan states one
+        // (a plan built before it has no `alt_patch` at all).
+        ch.alt_patch ? ["Alternate", patchDesc(ch.alt_patch)] : null,
+        ["Written to", writtenToEl(ch, display.name_home)],
+      ]),
+      provenanceEl(ch.provenance));
   }
 
   // The row's note, in the disclosure: the same icon and popup as the
   // table cell (and step 02's), with the note written out beside it.
   function notesDesc(row, editable) {
     const text = (row.values && row.values.notes) || "";
-    const shown = String(text).trim() ? `<span class="ct-note-text">${esc(text)}</span>` : DASH;
-    return editable ? `${noteButton(row, "ct-note-detail")} ${shown}` : shown;
+    const shown = String(text).trim() ? h("span", { class: "ct-note-text" }, text) : dashEl();
+    return editable ? frag(noteButtonEl(row, "ct-note-detail"), " ", shown) : shown;
   }
 
   // ---- the join: one row per input -------------------------------------
@@ -463,7 +448,13 @@
   // its placeholder is what the plan has there -- what the conventions or
   // the last build put -- so nothing the plan does is hidden. The rest of
   // a row (model, preset, notes, and the plan's own detail) folds open.
-  const SHEET_COLS = ["channel", "patch", "name", "category", "type", "phantom", "dca", "mute_group"];
+  // The columns it draws: the server's (`input_list.TABLE_COLUMNS`, served
+  // with the input list's source), so the table, step 02 and the file share
+  // one definition of input.csv's columns.
+  function sheetCols() {
+    const sources = SP.buildSources ? SP.buildSources() : null;
+    return (sources && sources.input_list && sources.input_list.table_columns) || [];
+  }
   const SHEET_HEADS = { channel: "Channel", patch: "Patch", name: "Name", category: "Category",
     type: "Type", phantom: "48V", dca: "DCA", mute_group: "Mute group" };
 
@@ -481,78 +472,89 @@
 
   // The input socket's own colour on the desk, beside a Patch cell
   // (`outputs_sheet.display`): what a strip linked to it shows.
-  function socketChip(text) {
+  function socketChipEl(text) {
     const s = outParseSocket(text);
     const colour = s ? ((outSheet.display || {}).sockets || {})[`${s.group} ${s.n}`] : null;
-    return colour ? `<span class="colour-chip sock-chip" data-colour="${esc(colour)}" ` +
-      `title="${esc(colour.charAt(0).toUpperCase() + colour.slice(1))}, the socket's own color on the desk"></span>` : "";
+    return colour ? h("span", { class: "colour-chip sock-chip", "data-colour": colour,
+      title: `${colour.charAt(0).toUpperCase() + colour.slice(1)}, the socket's own color on the desk` }) : null;
   }
 
-  // `after` is html for under the Name cell: the name the plan puts on the
+  // `after` is a node for under the Name cell: the name the plan puts on the
   // strip when it is not the input's own, or why the row is not on a strip.
   function sheetCells(row, editable, planValues, after) {
     const v = row.values;
     const shown = planValues || {};
-    return SHEET_COLS.map((col) => {
-      const extra = col === "name" && after ? after : "";
+    const cells = sheetCols().map((col) => {
+      const extra = col === "name" && after ? after : null;
       // `cell-input` only on a cell that holds an input: a text cell keeps
       // the table's own 8 by 12 padding.
       const cls = `${editable ? "cell-input " : ""}col-sheet-${col.replace("_", "-")}`;
       if (!editable && col === "phantom") {
         // The same neutral tag step 02 draws for 48V when it is read-only.
-        return `<td class="${cls}">${v.phantom ? '<span class="prop" title="Phantom power (48V) on">48V</span>' : ""}</td>`;
+        return h("td", { class: cls },
+          v.phantom ? h("span", { class: "prop", title: "Phantom power (48V) on" }, "48V") : null);
       }
       if (!editable) {
         const text = v[col] || "";
         const fallback = !text && shown[col]
-          ? `<span class="setup-dim ct-from-plan" title="Blank in the input list: the plan's">${esc(shown[col])}</span>`
-          : DASH;
-        return `<td class="${cls}">${col === "patch" ? socketChip(text || shown.patch) : ""}` +
-          `${text ? esc(text) : fallback}${extra}</td>`;
+          ? h("span", { class: "setup-dim ct-from-plan", title: "Blank in the input list: the plan's" }, shown[col])
+          : dashEl();
+        return h("td", { class: cls }, col === "patch" ? socketChipEl(text || shown.patch) : null,
+          text || fallback, extra);
       }
       if (col === "phantom") {
-        return `<td class="${cls} col-phantom"><input type="checkbox" data-input-col="phantom" ` +
-          `data-input-key="${esc(row.key)}" aria-label="Phantom power (48V)"${v.phantom ? " checked" : ""}></td>`;
+        return h("td", { class: `${cls} col-phantom` },
+          h("input", { type: "checkbox", "data-input-col": "phantom", "data-input-key": row.key,
+                       "aria-label": "Phantom power (48V)", checked: !!v.phantom }));
       }
-      const list = col === "type" ? ' list="input-type-options"'
-        : (col === "category" ? ' list="input-category-options"' : "");
-      const placeholder = shown[col]
-        ? ` placeholder="${esc(shown[col])}" title="Blank in the input list; the plan has ${esc(shown[col])}"`
-        : "";
-      return `<td class="${cls}">${col === "patch" ? socketChip(v.patch || shown.patch) : ""}` +
-        `<input type="text" data-input-col="${col}" data-input-key="${esc(row.key)}"` +
-        `${list}${placeholder} aria-label="${esc(SHEET_HEADS[col])}" value="${esc(v[col] || "")}">${extra}</td>`;
-    }).join("") + (editable
-      ? '<td class="cell-input col-remove"><button type="button" class="btn-icon" ' +
-        `data-input-remove="${esc(row.key)}" title="Remove row" aria-label="Remove row">✕</button></td>`
-      : '<td class="col-remove"></td>');
+      const list = col === "type" ? "input-type-options" : (col === "category" ? "input-category-options" : null);
+      return h("td", { class: cls }, col === "patch" ? socketChipEl(v.patch || shown.patch) : null,
+        h("input", { type: "text", "data-input-col": col, "data-input-key": row.key, list: list,
+                     placeholder: shown[col] || null,
+                     title: shown[col] ? `Blank in the input list; the plan has ${shown[col]}` : null,
+                     "aria-label": SHEET_HEADS[col], value: v[col] || "" }),
+        extra);
+    });
+    cells.push(editable
+      ? h("td", { class: "cell-input col-remove" },
+          h("button", { type: "button", class: "btn-icon", "data-input-remove": row.key,
+                        title: "Remove row", "aria-label": "Remove row" }, "✕"))
+      : h("td", { class: "col-remove" }));
+    return cells;
   }
 
   // A plan channel no input-list row feeds (a talkback strip the
   // instructions asked for): its cells as the plan has them, read-only.
   function planOnlyCells(ch, d, note) {
     const values = planCellValues(ch, d);
-    const cell = (col, html) => `<td class="col-sheet-${col.replace("_", "-")}">${html}</td>`;
-    return cell("channel", esc(values.channel)) +
-      cell("patch", values.patch ? `${socketChip(values.patch)}<span class="socket-chip">${esc(values.patch)}</span>` : DASH) +
-      cell("name", `${esc(ch.name)} <span class="setup-dim" title="${esc(note)}">· no row</span>`) +
-      cell("category", DASH) + cell("type", esc((ch.source && ch.source.type) || "")) +
-      phantomCell(ch).replace('class="cell-plan col-plan-phantom"', 'class="col-sheet-phantom"') +
-      cell("dca", listOrDash(ch.dca)) + cell("mute-group", listOrDash(ch.mute_group)) +
-      '<td class="col-remove"></td>';
+    const cell = (col, ...inner) => h("td", { class: `col-sheet-${col.replace("_", "-")}` }, inner);
+    const on = !!(ch.source && ch.source.phantom);
+    return [
+      cell("channel", values.channel),
+      cell("patch", values.patch
+        ? [socketChipEl(values.patch), h("span", { class: "socket-chip" }, values.patch)] : dashEl()),
+      cell("name", ch.name, " ", h("span", { class: "setup-dim", title: note }, "· no row")),
+      cell("category", dashEl()), cell("type", (ch.source && ch.source.type) || ""),
+      // The plan's 48V, as apply will write it (`channel.source.phantom`).
+      cell("phantom", on
+        ? h("span", { class: "prop", title: "Phantom power (48V) on: the plan sets it on this channel's socket" }, "48V")
+        : h("span", { class: "setup-dim", title: "Phantom power off" }, "—")),
+      cell("dca", listOrDashEl(ch.dca)), cell("mute-group", listOrDashEl(ch.mute_group)),
+      h("td", { class: "col-remove" }),
+    ];
   }
 
   // The input-list cells a row folds open: model, preset and notes.
   function inputDetail(row, editable) {
-    if (!row) return "";
+    if (!row) return null;
     const v = row.values;
     const field = (col, label) => [label, editable
-      ? `<input type="text" class="detail-input" data-input-col="${col}" data-input-key="${esc(row.key)}"` +
-        `${col === "preset" ? ' list="input-preset-options"' : ""} aria-label="${esc(label)}" ` +
-        `value="${esc(v[col] || "")}">`
-      : (v[col] ? esc(v[col]) : DASH)];
-    return kv([field("model", "Model"), field("preset", "Preset"), ["Notes", notesDesc(row, editable)]])
-      .replace('<dl class="setup-kv">', '<dl class="setup-kv sheet-kv">');
+      ? h("input", { type: "text", class: "detail-input", "data-input-col": col, "data-input-key": row.key,
+                     list: col === "preset" ? "input-preset-options" : null, "aria-label": label,
+                     value: v[col] || "" })
+      : (v[col] || dashEl())];
+    return kvEl([field("model", "Model"), field("preset", "Preset"), ["Notes", notesDesc(row, editable)]],
+      "setup-kv sheet-kv");
   }
 
   const CHANNEL_COLS = 12;  // Ch, expand, the eight sheet columns, remove, Findings
@@ -572,7 +574,7 @@
 
   function channelRows(plan, display, inputs, editable) {
     const unassigned = (plan.unassigned_inputs || []).map(unassignedName);
-    let html = "";
+    const out = [];
     let alt = false;
     joinRows(plan, display, inputs).forEach((item) => {
       // A stereo pair's second row keeps its first row's shading: one
@@ -585,44 +587,43 @@
         // The name the plan puts on the desk, under the input's own name --
         // only when the two differ ("Keys L" -> "Keys L/R").
         const deskName = row && row.values.name !== ch.name
-          ? `<span class="meta ct-desk-name" title="The strip's name in the plan -- what the desk will ` +
-            `show, not the input's own">on desk: ${esc(ch.name)}</span>`
-          : "";
+          ? h("span", { class: "meta ct-desk-name", title: "The strip's name in the plan -- what the " +
+              "desk will show, not the input's own" }, `on desk: ${ch.name}`)
+          : null;
         const stereo = isStereo(ch);
         // A plan built before its row was skipped still has the channel;
         // it is dimmed like the row, and verify says why
         // (`reconcile.skipped-source`).
         const rowSkipped = row && String(row.values.order || "").trim() === "-";
-        html += rowOpen("channel", ch.name,
+        const id = cardId("channel", ch.name);
+        out.push(rowEl("channel", ch.name,
           altCls + (stereo ? " row-stereo" : "") + (rowSkipped ? " row-skipped" : ""),
-          row ? ` data-input-key="${esc(row.key)}"` : "");
-        html += `<td class="col-num">${numChip(item.d.label, item.d.colour)}` +
-          `${stereo ? stBadge(ch) : ""}${changeChip(cardId("channel", ch.name))}</td>`;
-        html += expandCell("channel", ch.name);
-        html += row ? sheetCells(row, editable, planCellValues(ch, item.d, 0), deskName)
-          : planOnlyCells(ch, item.d, item.sharesWith
-            ? `${ch.name} has no input-list row of its own: it shares ` +
-              `${patchOf(item.sharesWith.values) || "its patch"} with ${item.sharesWith.values.name}`
-            : `${ch.name} has no input-list row: the plan made it (the instructions, or a row ` +
-              "since renamed or removed)");
-        html += findingsCell(cardId("channel", ch.name));
-        html += "</tr>";
-        html += detailRow("channel", ch.name, CHANNEL_COLS,
-          inputDetail(row, editable) + channelDetail(ch, item.d, row, editable));
+          row ? { "data-input-key": row.key } : null,
+          h("td", { class: "col-num" }, numChipEl(item.d.label, item.d.colour),
+            stereo ? stBadgeEl(ch) : null, changeChipEl(id)),
+          expandCellEl("channel", ch.name),
+          row ? sheetCells(row, editable, planCellValues(ch, item.d, 0), deskName)
+            : planOnlyCells(ch, item.d, item.sharesWith
+              ? `${ch.name} has no input-list row of its own: it shares ` +
+                `${patchOf(item.sharesWith.values) || "its patch"} with ${item.sharesWith.values.name}`
+              : `${ch.name} has no input-list row: the plan made it (the instructions, or a row ` +
+                "since renamed or removed)"),
+          findingsCellEl(id)));
+        out.push(detailRowEl("channel", ch.name, CHANNEL_COLS,
+          inputDetail(row, editable), channelDetail(ch, item.d)));
       } else if (item.type === "pair") {
         const row = item.input;
         // The partner row: the same chip, drawn quieter, with "↳ ST" under
         // the first row's ST, and a bracket down the left of both rows
         // (`.row-stereo` / `.row-pair`) -- one channel on two input rows.
-        html += `<tr class="row-primary row-pair ${altCls}" data-input-key="${esc(row.key)}" ` +
-          `data-pair-of="${esc(cardId("channel", item.ch.name))}" ` +
-          `title="The second input of ${esc(item.ch.name)}'s stereo pair: the same strip">`;
-        html += `<td class="col-num">${numChip(item.d.label, item.d.colour, null, true)}` +
-          `${stBadge(item.ch, true)}</td>`;
-        html += '<td class="col-expand"></td>';
-        html += sheetCells(row, editable, planCellValues(item.ch, item.d, 1), "");
-        html += '<td class="col-findings"></td>';
-        html += "</tr>";
+        out.push(h("tr", { class: `row-primary row-pair ${altCls}`, "data-input-key": row.key,
+                           "data-pair-of": cardId("channel", item.ch.name),
+                           title: `The second input of ${item.ch.name}'s stereo pair: the same strip` },
+          h("td", { class: "col-num" }, numChipEl(item.d.label, item.d.colour, null, true),
+            stBadgeEl(item.ch, true)),
+          h("td", { class: "col-expand" }),
+          sheetCells(row, editable, planCellValues(item.ch, item.d, 1), null),
+          h("td", { class: "col-findings" })));
       } else {
         const row = item.input;
         const name = row.original.name || row.values.name;
@@ -631,24 +632,23 @@
         // purpose, from the input list itself.
         const skipped = String(row.values.order || "").trim() === "-";
         const mark = skipped
-          ? '<span class="ct-unassigned" title="Skipped on the input list (- in its Order ' +
-            'cell): the next build leaves it out">skipped</span>'
+          ? h("span", { class: "ct-unassigned", title: "Skipped on the input list (- in its Order " +
+              "cell): the next build leaves it out" }, "skipped")
           : onPurpose
-          ? '<span class="ct-unassigned" title="The plan leaves this input off the desk on purpose ' +
-            '(plan.unassigned_inputs)">unassigned</span>'
-          : '<span class="setup-dim ct-unplanned-note" title="Added or renamed since this plan was ' +
-            'built: Save places it when its Channel cell names a channel; otherwise rebuild">' +
-            "not in this plan</span>";
-        html += `<tr class="row-primary row-unplanned${skipped ? " row-skipped" : ""} ${altCls}" ` +
-          `data-input-key="${esc(row.key)}">`;
-        html += `<td class="col-num">${DASH}</td>`;
-        html += '<td class="col-expand"></td>';
-        html += sheetCells(row, editable, {}, mark);
-        html += '<td class="col-findings"></td>';
-        html += "</tr>";
+          ? h("span", { class: "ct-unassigned", title: "The plan leaves this input off the desk on " +
+              "purpose (plan.unassigned_inputs)" }, "unassigned")
+          : h("span", { class: "setup-dim ct-unplanned-note", title: "Added or renamed since this plan " +
+              "was built: Save places it when its Channel cell names a channel; otherwise rebuild" },
+              "not in this plan");
+        out.push(h("tr", { class: `row-primary row-unplanned${skipped ? " row-skipped" : ""} ${altCls}`,
+                           "data-input-key": row.key },
+          h("td", { class: "col-num" }, dashEl()),
+          h("td", { class: "col-expand" }),
+          sheetCells(row, editable, {}, mark),
+          h("td", { class: "col-findings" })));
       }
     });
-    return html;
+    return out;
   }
 
   // The plan's own source, when there is no editable input list to join:
@@ -671,24 +671,25 @@
     return rows;
   }
 
+  const FINDINGS_TITLE = "This row's findings in the Findings panel: E errors, W warnings, I info, " +
+    "N notes. Click a badge to find them there.";
+
   function channelTable(plan, display) {
     const inputs = editableInputs();
     const editable = !!inputs;
-    const rows = channelRows(plan, display, inputs || inputsFromPlan(plan), editable);
-    return '<div class="table-wrap ct-wrap">' +
-      `<table class="ct ct-sheet" id="plan-channels-table" data-editable="${editable ? "1" : "0"}">` +
-      "<thead><tr>" +
-      '<th class="col-num" title="The channel the plan puts this input on, in the color it sets">Ch</th>' +
-      '<th class="col-expand"><span class="visually-hidden">Expand</span></th>' +
-      SHEET_COLS.map((col) => `<th class="subhead-sheet col-sheet-${col.replace("_", "-")}">` +
-        `${esc(SHEET_HEADS[col])}</th>`).join("") +
-      '<th class="col-remove"><span class="visually-hidden">Remove</span></th>' +
-      FINDINGS_TH +
-      `</tr></thead><tbody id="plan-rows">${rows}</tbody></table></div>`;
+    return h("div", { class: "table-wrap ct-wrap" },
+      h("table", { class: "ct ct-sheet", id: "plan-channels-table", "data-editable": editable ? "1" : "0" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "col-num", title: "The channel the plan puts this input on, in the color it sets" }, "Ch"),
+          h("th", { class: "col-expand" }, h("span", { class: "visually-hidden" }, "Expand")),
+          sheetCols().map((col) => h("th", { class: `subhead-sheet col-sheet-${col.replace("_", "-")}` },
+            SHEET_HEADS[col])),
+          h("th", { class: "col-remove" }, h("span", { class: "visually-hidden" }, "Remove")),
+          h("th", { class: "col-findings", title: FINDINGS_TITLE }, "Findings"))),
+        h("tbody", { id: "plan-rows" }, channelRows(plan, display, inputs || inputsFromPlan(plan), editable))));
   }
 
-  const FINDINGS_TH = '<th class="col-findings" title="This row\'s findings in the Findings panel: ' +
-    'E errors, W warnings, I info. Click a badge to find them there.">Findings</th>';
+  const findingsTh = () => h("th", { class: "col-findings", title: FINDINGS_TITLE }, "Findings");
 
   // A bus's bus preset, and the effect it loads -- the
   // engine build allocated, switched on whatever the preset was saved as.
@@ -718,12 +719,29 @@
   // label, notes, and the read-only Feeds -- folds open under it. Its
   // Outputs are read-only badges: outputs.csv says what feeds each socket,
   // and the Outputs table edits it (revision 3).
+  //
+  // The sheet's columns are the server's `columns`, from `sheets.BUS_COLUMNS`,
+  // the one definition. What is here is only how the table
+  // lays them out: the ones on the row, and the words a heading uses. Every
+  // other column but `bus` (the row's own label) folds open under the row,
+  // so a column the sheet gains shows without a change here.
   const BUS_ROW_COLS = ["name", "role", "width", "outputs"];
-  const BUS_DETAIL_COLS = [["sources", "Sources"], ["tap", "Tap"], ["fx", "FX"], ["preset", "Preset"],
-    ["dca", "DCA"], ["mute_group", "Mute group"], ["label", "Label"], ["notes", "Notes"]];
   const BUS_HEADS = { name: "Name", role: "Role", width: "Width", sources: "Sources", tap: "Tap",
-    outputs: "Outputs" };
+    outputs: "Outputs", fx: "FX", preset: "Preset", dca: "DCA", mute_group: "Mute group",
+    label: "Label", notes: "Notes" };
+
+  function busHead(col) {
+    return BUS_HEADS[col] || (col.charAt(0).toUpperCase() + col.slice(1).replace(/_/g, " "));
+  }
+
+  function busDetailCols() {
+    return busSheet.columns.filter((col) => col !== "bus" && !BUS_ROW_COLS.includes(col));
+  }
   const BUS_NOTE = "Save writes the busses.csv file and updates the build plan.";
+  // Step 04 with no plan.json yet (the Desk sheets cards): there is no plan
+  // to update, so Save writes the sheet and a build lays it on.
+  const NO_PLAN_NOTE = "There is no plan yet, so Save writes the sheet only; a build lays it on.";
+  function planless() { return !(current && current.plan); }
   const BUS_CAPACITY = 16;  // a WING's busses (`console_facts.CAPACITY`)
 
   // A row taken out by its Remove row button says OFF (a bus's Name, a
@@ -741,21 +759,22 @@
   // or already removed).
   function removeCell(attr, value, show) {
     return show
-      ? '<td class="cell-input col-remove"><button type="button" class="btn-icon" ' +
-        `${attr}="${esc(value)}" title="Remove row" aria-label="Remove row">✕</button></td>`
-      : '<td class="col-remove"></td>';
+      ? h("td", { class: "cell-input col-remove" },
+          h("button", { type: "button", class: "btn-icon", [attr]: value, title: "Remove row",
+                        "aria-label": "Remove row" }, "✕"))
+      : h("td", { class: "col-remove" });
   }
 
   function removedTag(file, saved) {
     const why = saved
       ? `${file} says OFF: it is out of the plan, and a rebuild leaves it out too. Type over OFF to bring it back.`
       : "Save takes it out of the plan, with what points at it. Discard brings it back.";
-    return ` <span class="state is-warn row-removed-tag" title="${esc(why)}">removed</span>`;
+    return [" ", h("span", { class: "state is-warn row-removed-tag", title: why }, "removed")];
   }
 
-  const REMOVE_TH = '<th class="col-remove"><span class="visually-hidden">Remove</span></th>';
+  const removeTh = () => h("th", { class: "col-remove" }, h("span", { class: "visually-hidden" }, "Remove"));
   const busSheet = {
-    loaded: false, source: null, derived: [], roles: { bus: [], output: [] }, rows: [],
+    loaded: false, source: null, columns: [], derived: [], roles: { bus: [], output: [] }, rows: [],
     dirty: false, refusals: [], checking: null, note: "", noteKind: "", editable: false,
   };
 
@@ -776,6 +795,7 @@
   function loadBusSheetPayload(data) {
     busSheet.loaded = true;
     busSheet.source = data.bus_sheet || null;
+    busSheet.columns = data.columns || (busSheet.source && busSheet.source.columns) || [];
     busSheet.derived = data.derived || [];
     busSheet.roles = data.roles || { bus: [], output: [] };
     busSheet.rows = ((busSheet.source && busSheet.source.records) || []).map((r) => ({
@@ -816,27 +836,26 @@
     const shown = derived ? (col === "name" ? (derived.name || derived.key) : derived[col]) || "" : "";
     const marks = (busCellEdited(row, col) ? " is-edited" : "") +
       (busRefusals(row.label, col).length ? " is-refused" : "");
-    const attrs = `data-bus-row="${esc(row.label)}" data-bus-col="${col}" aria-label="${esc(row.label)} ${esc(BUS_HEADS[col] || col)}"`;
+    const attrs = { "data-bus-row": row.label, "data-bus-col": col,
+                    "aria-label": `${row.label} ${busHead(col)}` };
     if (col === "outputs") return busOutputBadges(row.label, derived);
     if (!editable) {
-      return value ? esc(value)
-        : (shown ? `<span class="setup-dim ct-from-plan" title="Blank in busses.csv: the plan's">${esc(shown)}</span>` : DASH);
+      return value ? value
+        : (shown ? h("span", { class: "setup-dim ct-from-plan", title: "Blank in busses.csv: the plan's" }, shown)
+          : dashEl());
     }
     if (col === "role" || col === "width" || col === "tap") {
       const choices = col === "role" ? (busKindOf(row.label) === "bus" ? busSheet.roles.bus : busSheet.roles.output)
         : (col === "width" ? ["mono", "stereo"] : ["pre", "post"]);
       const options = choices.slice();
       if (value && options.indexOf(value) === -1) options.push(value);
-      const blank = shown ? `(${shown})` : "—";
-      return `<select class="cell-select${marks}" ${attrs}>` +
-        `<option value=""${value ? "" : " selected"}>${esc(blank)}</option>` +
-        options.map((o) => `<option value="${esc(o)}"${o === value ? " selected" : ""}>${esc(o)}</option>`).join("") +
-        "</select>";
+      return h("select", Object.assign({ class: `cell-select${marks}` }, attrs),
+        h("option", { value: "", selected: !value }, shown ? `(${shown})` : "—"),
+        options.map((o) => h("option", { value: o, selected: o === value }, o)));
     }
-    const placeholder = shown ? ` placeholder="${esc(shown)}"` : "";
-    const wide = col === "sources" ? " cell-wide" : "";
-    return `<input type="text" class="cell-text${wide}${marks}" ${attrs}${placeholder} value="${esc(value)}"` +
-      ` title="${esc(value || (shown ? "Blank in busses.csv; the plan has " + shown : ""))}">`;
+    return h("input", Object.assign({ type: "text", class: `cell-text${col === "sources" ? " cell-wide" : ""}${marks}` },
+      attrs, { placeholder: shown || null, value: value,
+               title: value || (shown ? "Blank in busses.csv; the plan has " + shown : "") }));
   }
 
   // Where a row goes, worked out from the other rows' sources (spec §1:
@@ -858,29 +877,29 @@
   }
 
   function busDetail(row, derived, entry, editable) {
-    const fields = BUS_DETAIL_COLS.map(([col, head]) => {
+    const fields = busDetailCols().map((col) => {
+      const head = busHead(col);
       if (col === "dca" && busKindOf(row.label) !== "bus") return null;
       if (col === "sources" || col === "tap") return [head, busCell(row, col, derived, editable)];
       const shown = derived && derived[col] ? derived[col] : "";
       const value = row.values[col] || "";
-      const html = editable
-        ? `<input type="text" class="detail-input${busCellEdited(row, col) ? " is-edited" : ""}" ` +
-          `data-bus-row="${esc(row.label)}" data-bus-col="${col}" aria-label="${esc(row.label)} ${esc(head)}"` +
-          `${shown ? ` placeholder="${esc(shown)}"` : ""} value="${esc(value)}">`
-        : (value ? esc(value) : (shown ? esc(shown) : DASH));
-      return [head, html];
+      return [head, editable
+        ? h("input", { type: "text", class: `detail-input${busCellEdited(row, col) ? " is-edited" : ""}`,
+                       "data-bus-row": row.label, "data-bus-col": col, "aria-label": `${row.label} ${head}`,
+                       placeholder: shown || null, value: value })
+        : (value || shown || dashEl())];
     });
     const feeds = busFeeds(row.label, derived && derived.key);
-    fields.push(["Feeds", (feeds.length ? esc(feeds.join(", ")) : DASH) +
-      ' <span class="setup-dim">worked out from the other rows\' sources; edit those to change it</span>']);
-    const sheet = kv(fields).replace('<dl class="setup-kv">', '<dl class="setup-kv sheet-kv">');
+    fields.push(["Feeds", [feeds.length ? feeds.join(", ") : dashEl(), " ",
+      h("span", { class: "setup-dim" }, "worked out from the other rows' sources; edit those to change it")]]);
+    const sheet = kvEl(fields, "setup-kv sheet-kv");
     if (!entry) return sheet;
-    return sheet + kv([
-      entry.fader ? ["Fader", `<span class="readout">${esc(faderDesc(entry.fader))}</span>`] : null,
-      entry.processing ? ["Processing", esc(processingDesc(entry.processing))] : null,
-      entry.preset ? ["Bus preset", esc(busPresetDesc(entry))] : null,
-      busEffectDesc(entry) ? ["Effect", esc(busEffectDesc(entry))] : null,
-    ]) + renderProvenance(entry.provenance);
+    return frag(sheet, kvEl([
+      entry.fader ? ["Fader", h("span", { class: "readout" }, faderDesc(entry.fader))] : null,
+      entry.processing ? ["Processing", processingDesc(entry.processing)] : null,
+      entry.preset ? ["Bus preset", busPresetDesc(entry)] : null,
+      busEffectDesc(entry) ? ["Effect", busEffectDesc(entry)] : null,
+    ]), provenanceEl(entry.provenance));
   }
 
   const BUS_COLS = 10;  // #, expand, the row's sheet columns, remove, Findings (and room to spare)
@@ -890,35 +909,35 @@
   function busSheetRows(kind, entries, display, cardKind) {
     const editable = busSheet.editable;
     const drawn = {};
-    let html = "";
+    const out = [];
     let i = 0;
     const draw = (label, key, entry, derived) => {
       const row = busRow(label) || { label: label, line: null, values: { bus: label }, original: { bus: label } };
       drawn[label] = true;
       const bd = (display && key != null && display[key]) || {};
-      const id = cardId(cardKind, key != null ? key : label);
+      const name = key != null ? key : label;
+      const id = cardId(cardKind, name);
       const removed = isRemoved(row.values.name);
-      html += rowOpen(cardKind, key != null ? key : label, (i % 2 ? "alt" : "") +
+      out.push(rowEl(cardKind, name, (i % 2 ? "alt" : "") +
         (busRefusals(label).length ? " row-refused" : "") + (removed ? " row-removed" : ""),
-      ` data-bus-label="${esc(label)}"`);
-      html += `<td class="col-num">${numChip(bd.label || label.replace(/^Bus /, "B").replace(/^Main /, "M")
-        .replace(/^Matrix /, "MX"), bd.colour, cardKind === "output"
-        ? "Color: none stated — Apply leaves the desk's" : null)}` +
-        `${key != null ? changeChip(cardId(cardKind, key)) : ""}</td>`;
-      html += expandCell(cardKind, key != null ? key : label);
-      BUS_ROW_COLS.forEach((col) => {
-        html += `<td class="${editable && col !== "outputs" ? "cell-input " : ""}col-bus-${col}">${busCell(row, col, derived, editable)}` +
-          (col === "name" && removed ? removedTag("busses.csv", !busCellEdited(row, "name")) : "") +
-          (col === "name" && !entry && !removed ? ' <span class="setup-dim ct-unplanned-note">not in this plan: Save ' +
-            "adds it</span>" : "") + "</td>";
-      });
-      html += removeCell("data-bus-remove", label, editable && !removed) + findingsCell(id) + "</tr>";
+        { "data-bus-label": label },
+        h("td", { class: "col-num" }, numChipEl(bd.label || label.replace(/^Bus /, "B").replace(/^Main /, "M")
+          .replace(/^Matrix /, "MX"), bd.colour, cardKind === "output"
+          ? "Color: none stated — Apply leaves the desk's" : null),
+          key != null ? changeChipEl(id) : null),
+        expandCellEl(cardKind, name),
+        BUS_ROW_COLS.map((col) => h("td", { class: `${editable && col !== "outputs" ? "cell-input " : ""}col-bus-${col}` },
+          busCell(row, col, derived, editable),
+          col === "name" && removed ? removedTag("busses.csv", !busCellEdited(row, "name")) : null,
+          col === "name" && !entry && !removed && !planless()
+            ? [" ", h("span", { class: "setup-dim ct-unplanned-note" }, "not in this plan: Save adds it")] : null)),
+        removeCell("data-bus-remove", label, editable && !removed), findingsCellEl(id)));
       busRefusals(label).forEach((r) => {
-        html += `<tr class="row-refusal" data-refusal-for="${esc(label)}"><td colspan="2"></td>` +
-          `<td colspan="${BUS_COLS - 2}">${esc(r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "")}` +
-          `${esc(r.reason)}</td></tr>`;
+        out.push(h("tr", { class: "row-refusal", "data-refusal-for": label }, h("td", { colspan: 2 }),
+          h("td", { colspan: BUS_COLS - 2 },
+            (r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "") + r.reason)));
       });
-      html += detailRow(cardKind, key != null ? key : label, BUS_COLS, busDetail(row, derived, entry, editable));
+      out.push(detailRowEl(cardKind, name, BUS_COLS, busDetail(row, derived, entry, editable)));
       i += 1;
     };
     const items = busSheet.derived.filter((d) => (kind === "bus") === (d.kind === "bus"))
@@ -938,61 +957,82 @@
       .forEach((r) => items.push([r.label, null, null, null]));
     items.sort((a, b) => deskOrder(a[0]) - deskOrder(b[0]))
       .forEach(([label, key, entry, derived]) => { if (!drawn[label]) draw(label, key, entry, derived); });
-    return html;
+    return out;
   }
 
   function busTableHead(kind) {
-    return "<thead><tr>" +
-      `<th class="col-num" title="${kind === "bus" ? "The bus number apply writes it to, in the color it sets"
-        : "The Main (M) or Matrix (MX) this row is"}">#</th>` +
-      '<th class="col-expand"><span class="visually-hidden">Expand</span></th>' +
-      BUS_ROW_COLS.map((col) => `<th class="col-bus-${col}">${esc(BUS_HEADS[col])}</th>`).join("") +
-      REMOVE_TH + FINDINGS_TH + "</tr></thead>";
+    return h("thead", null, h("tr", null,
+      h("th", { class: "col-num", title: kind === "bus" ? "The bus number apply writes it to, in the color it sets"
+        : "The Main (M) or Matrix (MX) this row is" }, "#"),
+      h("th", { class: "col-expand" }, h("span", { class: "visually-hidden" }, "Expand")),
+      BUS_ROW_COLS.map((col) => h("th", { class: `col-bus-${col}` }, busHead(col))),
+      removeTh(), findingsTh()));
   }
 
   function busTable(busses, display) {
-    return '<div class="table-wrap ct-wrap"><table class="ct ct-compact ct-sheet" id="plan-busses-table">' +
-      busTableHead("bus") + `<tbody>${busSheetRows("bus", busses, display, "bus")}</tbody></table></div>`;
+    return h("div", { class: "table-wrap ct-wrap" },
+      h("table", { class: "ct ct-compact ct-sheet", id: "plan-busses-table" },
+        busTableHead("bus"), h("tbody", null, busSheetRows("bus", busses, display, "bus"))));
   }
 
   function outputTable(outputs, display) {
-    return '<div class="table-wrap ct-wrap"><table class="ct ct-compact ct-sheet" id="plan-outputs-table">' +
-      busTableHead("output") + `<tbody>${busSheetRows("output", outputs, display, "output")}</tbody></table></div>`;
+    return h("div", { class: "table-wrap ct-wrap" },
+      h("table", { class: "ct ct-compact ct-sheet", id: "plan-outputs-table" },
+        busTableHead("output"), h("tbody", null, busSheetRows("output", outputs, display, "output"))));
   }
 
   // The Save, Discard and Unsaved badge in a block's header, and the note at
   // the top of its box. Busses and Mains and Matrix write one file, so each carries
   // the same controls, wired to the one editor.
-  // `add`: the Busses block's, which also carries Add a bus, as Outputs and
-  // User signals carry theirs.
-  function busControls(add) {
-    if (!busSheet.editable) return "";
+  // Add a bus, Add a socket and Add a slot sit at the foot of their tables,
+  // where the new row appears: `addButton`.
+  function busControls() {
+    if (!busSheet.editable) return null;
     const locked = busSheet.refusals.length
       ? `Save is locked: ${busSheet.refusals.length} cell(s) cannot work on the desk -- see the red rows.`
       : "";
-    return `<span class="state is-warn bus-dirty-badge"${busSheet.dirty ? "" : " hidden"}>Unsaved changes</span>` +
-      `<button type="button" class="btn btn-secondary btn-sm" data-bus-discard${busSheet.dirty ? "" : " hidden"}>Discard</button>` +
+    return [
+      h("span", { class: "state is-warn bus-dirty-badge", hidden: !busSheet.dirty }, "Unsaved changes"),
+      h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-bus-discard": true,
+                    hidden: !busSheet.dirty }, "Discard"),
       // Hidden until there is something to save, as the
       // Channels Save is; locked, with the reason, while a cell is refused.
-      `<button type="button" class="btn btn-primary btn-sm" data-bus-save title="${esc(locked || "Save busses.csv")}"` +
-      `${busSheet.dirty || busSheet.behind ? "" : " hidden"}` +
-      `${busSheet.refusals.length ? " disabled" : ""}>Save busses.csv</button>` +
-      (add ? '<button type="button" class="btn btn-secondary btn-sm" data-bus-add>Add a bus</button>' : "");
+      h("button", { type: "button", class: "btn btn-primary btn-sm", "data-bus-save": true,
+                    title: locked || "Save busses.csv", hidden: !(busSheet.dirty || busSheet.behind),
+                    disabled: !!busSheet.refusals.length || !!busSheet.saving }, "Save busses.csv"),
+    ];
+  }
+
+  // A block's Add button, under its table, where the row it adds appears.
+  function addButton(editable, attr, label) {
+    return editable ? h("div", { class: "sheet-add" },
+      h("button", { type: "button", class: "btn btn-secondary btn-sm", [attr]: true }, label)) : null;
+  }
+
+  function lockedNote(sheet) {
+    return sheet.refusals.length
+      ? h("div", { class: "sheet-refusals", role: "alert" }, h("strong", null, "Save is locked:"),
+          ` ${sheet.refusals.length} cell(s) cannot work on the desk, each named in red under its row.`)
+      : null;
+  }
+
+  function saveNote(sheet) {
+    return sheet.note
+      ? h("div", { class: `save-note is-${sheet.noteKind || "ok"}`, role: "status" }, sheet.note) : null;
+  }
+
+  function behindNote(sheet, file) {
+    return sheet.editable && sheet.behind && !sheet.dirty
+      ? h("div", { class: "save-note is-warn", role: "status" }, `${file} says things this plan does not ` +
+          "have yet (a rebuild replaced them, or it was edited in another program). Save lays the " +
+          "sheet onto the plan.")
+      : null;
   }
 
   function busNoteBox() {
-    const locked = busSheet.refusals.length
-      ? '<div class="sheet-refusals" role="alert"><strong>Save is locked:</strong> ' +
-        `${busSheet.refusals.length} cell(s) cannot work on the desk, each named in red under its row.</div>`
-      : "";
-    const note = locked + (busSheet.note
-      ? `<div class="save-note is-${esc(busSheet.noteKind || "ok")}" role="status">${esc(busSheet.note)}</div>` : "");
-    const behind = busSheet.editable && busSheet.behind && !busSheet.dirty
-      ? '<div class="save-note is-warn" role="status">busses.csv says things this plan does not ' +
-        "have yet (a rebuild replaced them, or it was edited in another program). Save lays the " +
-        "sheet onto the plan.</div>" : "";
-    return `<div class="sheet-note">${busSheet.editable ? esc(BUS_NOTE)
-      : "Read-only: " + esc(busReadOnlyWhy())}</div>${behind}${note}`;
+    return [h("div", { class: "sheet-note" }, busSheet.editable ? (planless() ? NO_PLAN_NOTE : BUS_NOTE)
+        : "Read-only: " + busReadOnlyWhy()),
+      behindNote(busSheet, "busses.csv"), lockedNote(busSheet), saveNote(busSheet)];
   }
 
   // The plan on screen is the open show's own plan.json, and the show is
@@ -1015,14 +1055,14 @@
   // a user signal's tap and leg, and its name. What reads a slot -- an
   // output fed from it, a channel patched from it -- is shown, as badges,
   // and set in Outputs or Channels. Save writes the whole file.
-  const USER_COLS = ["slot", "source", "tap", "leg", "name"];
   const USER_NOTE = "The desk's USR slots this show uses, one row each, in the desk's words. A " +
     "user signal (USR 1-24) takes a channel, aux, bus, Main or Matrix before or after its fader; a " +
     "user patch (USR 25-56) takes an input socket as it is. An output or a channel fed from a slot " +
     "reads it: that is set in Outputs or Channels. Type OFF as the source to take a slot out. " +
     "Save writes user.csv and updates the build plan.";
+  // `columns` is the server's (`user_sheet.COLUMNS`).
   const userSheet = {
-    loaded: false, source: null, rows: [], original: [], readers: {}, dirty: false,
+    loaded: false, source: null, columns: [], rows: [], original: [], readers: {}, dirty: false,
     refusals: [], note: "", noteKind: "", behind: false, editable: false,
   };
 
@@ -1040,6 +1080,7 @@
   function loadUserSheetPayload(data) {
     userSheet.loaded = true;
     userSheet.source = data.user_sheet || null;
+    userSheet.columns = (userSheet.source && userSheet.source.columns) || [];
     const rows = (userSheet.source && userSheet.source.present ? userSheet.source.rows : data.derived) || [];
     userSheet.rows = rows.map((r) => Object.assign({}, r));
     userSheet.original = rows.map((r) => Object.assign({}, r));
@@ -1106,16 +1147,15 @@
   function userSelect(i, col, value, choices, extra) {
     const options = choices.slice();
     if (value && options.indexOf(value) === -1) options.push(value);
-    return `<select class="cell-select${extra}" data-user-row="${i}" data-user-col="${col}" ` +
-      `aria-label="${esc((userSheet.rows[i] || {}).slot || "new slot")} ${col}">` +
-      `<option value=""${value ? "" : " selected"}>—</option>` +
-      options.map((o) => `<option value="${esc(o)}"${o === value ? " selected" : ""}>${esc(o)}</option>`).join("") +
-      "</select>";
+    return h("select", { class: `cell-select${extra}`, "data-user-row": i, "data-user-col": col,
+                         "aria-label": `${(userSheet.rows[i] || {}).slot || "new slot"} ${col}` },
+      h("option", { value: "", selected: !value }, "—"),
+      options.map((o) => h("option", { value: o, selected: o === value }, o)));
   }
 
   function userTable(plan) {
     const editable = userSheet.editable;
-    let html = "";
+    const rows = [];
     userSheet.rows.forEach((row, i) => {
       const n = userSlotNumber(row.slot);
       const label = n != null ? `USR ${n}` : (row.slot || "");
@@ -1124,74 +1164,71 @@
       const mark = (col) => (userRowEdited(i, col) ? " is-edited" : "") +
         (userRefusals(label, col).length ? " is-refused" : "");
       const field = (col, value, size) => editable
-        ? `<input type="text" class="cell-text${mark(col)}" data-user-row="${i}" data-user-col="${col}" ` +
-          `aria-label="${esc(label || "new slot")} ${col}" value="${esc(value || "")}"${size || ""}>`
-        : (value ? esc(value) : DASH);
+        ? h("input", { type: "text", class: `cell-text${mark(col)}`, "data-user-row": i, "data-user-col": col,
+                       "aria-label": `${label || "new slot"} ${col}`, value: value || "", size: size || null })
+        : (value || dashEl());
       const isPatch = kind === "user patch";
       const tapLeg = (col, choices) => {
-        if (isPatch && !(row[col] || "")) return `<span class="setup-dim">${DASH}</span>`;
-        return editable ? userSelect(i, col, row[col] || "", choices, mark(col)) : (row[col] ? esc(row[col]) : DASH);
+        if (isPatch && !(row[col] || "")) return h("span", { class: "setup-dim" }, dashEl());
+        return editable ? userSelect(i, col, row[col] || "", choices, mark(col)) : (row[col] || dashEl());
       };
       const reads = socketSpans(userSheet.readers[String(n)] || []);
       const name = userSourceName(plan, n, row.source);
       const removed = isRemoved(row.source);
-      html += `<tr class="row-primary${i % 2 ? " alt" : ""}${refused.length ? " row-refused" : ""}` +
-        `${removed ? " row-removed" : ""} user-row" ` +
-        `data-user-label="${esc(label)}">` +
-        `<td class="col-user-slot">${editable && userRowEdited(i, "slot") && !(userSheet.original[i] || {}).slot
-          ? field("slot", row.slot, ' size="7"') : `<span class="badge-ro user-slot">${esc(label)}</span>`}` +
-        (kind ? ` <span class="user-kind">${esc(kind)}</span>` : "") + "</td>" +
-        `<td class="cell-input col-user-source">${field("source", row.source)}` +
-        (name ? ` <span class="setup-dim user-src-name">${esc(name)}</span>` : "") +
-        (removed ? removedTag("user.csv", !userRowEdited(i, "source")) : "") + "</td>" +
-        `<td class="cell-input col-user-tap">${tapLeg("tap", ["PRE", "POST"])}</td>` +
-        `<td class="cell-input col-user-leg">${tapLeg("leg", ["L+R", "L", "R"])}</td>` +
-        `<td class="cell-input col-user-name">${field("name", row.name)}</td>` +
-        `<td class="col-user-readby">${reads.length
-          ? reads.map((r) => `<span class="badge-ro" title="${esc(r)} is fed from ${esc(label)}">${esc(r)}</span>`).join("")
-          : `<span class="setup-dim">read by nothing yet${editable ? ": patch an output or a channel to " + esc(label) : ""}</span>`}</td>` +
-        removeCell("data-user-remove", String(i), editable && !removed) + "</tr>";
+      rows.push(h("tr", { class: `row-primary${i % 2 ? " alt" : ""}${refused.length ? " row-refused" : ""}` +
+                                 `${removed ? " row-removed" : ""} user-row`, "data-user-label": label },
+        h("td", { class: "col-user-slot" },
+          editable && userRowEdited(i, "slot") && !(userSheet.original[i] || {}).slot
+            ? field("slot", row.slot, 7) : h("span", { class: "badge-ro user-slot" }, label),
+          kind ? [" ", h("span", { class: "user-kind" }, kind)] : null),
+        h("td", { class: "cell-input col-user-source" }, field("source", row.source),
+          name ? [" ", h("span", { class: "setup-dim user-src-name" }, name)] : null,
+          removed ? removedTag("user.csv", !userRowEdited(i, "source")) : null),
+        h("td", { class: "cell-input col-user-tap" }, tapLeg("tap", ["PRE", "POST"])),
+        h("td", { class: "cell-input col-user-leg" }, tapLeg("leg", ["L+R", "L", "R"])),
+        h("td", { class: "cell-input col-user-name" }, field("name", row.name)),
+        h("td", { class: "col-user-readby" }, reads.length
+          ? reads.map((r) => h("span", { class: "badge-ro", title: `${r} is fed from ${label}` }, r))
+          : h("span", { class: "setup-dim" },
+              `read by nothing yet${editable ? ": patch an output or a channel to " + label : ""}`)),
+        removeCell("data-user-remove", String(i), editable && !removed)));
       refused.forEach((r) => {
-        html += `<tr class="row-refusal"><td></td><td colspan="6">${esc(r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "")}` +
-          `${esc(r.reason)}</td></tr>`;
+        rows.push(h("tr", { class: "row-refusal" }, h("td"), h("td", { colspan: 6 },
+          (r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "") + r.reason)));
       });
     });
-    return '<div class="table-wrap ct-wrap"><table class="ct ct-compact ct-sheet" id="plan-user-table">' +
-      "<thead><tr>" +
-      '<th class="col-user-slot">Slot</th>' +
-      '<th class="col-user-source" title="What the slot takes: a strip (user signal) or an input socket (user patch)">Source</th>' +
-      '<th class="col-user-tap" title="A user signal\'s tap: before (PRE) or after (POST) its fader">Tap</th>' +
-      '<th class="col-user-leg" title="Which side of a stereo strip: both summed, left or right">Leg</th>' +
-      '<th class="col-user-name">Name</th>' +
-      '<th class="col-user-readby" title="The outputs and channels fed from this slot: set those in Outputs or Channels">Read by</th>' +
-      REMOVE_TH + `</tr></thead><tbody>${html}</tbody></table></div>`;
+    return h("div", { class: "table-wrap ct-wrap" },
+      h("table", { class: "ct ct-compact ct-sheet", id: "plan-user-table" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "col-user-slot" }, "Slot"),
+          h("th", { class: "col-user-source", title: "What the slot takes: a strip (user signal) or an input socket (user patch)" }, "Source"),
+          h("th", { class: "col-user-tap", title: "A user signal's tap: before (PRE) or after (POST) its fader" }, "Tap"),
+          h("th", { class: "col-user-leg", title: "Which side of a stereo strip: both summed, left or right" }, "Leg"),
+          h("th", { class: "col-user-name" }, "Name"),
+          h("th", { class: "col-user-readby", title: "The outputs and channels fed from this slot: set those in Outputs or Channels" }, "Read by"),
+          removeTh())),
+        h("tbody", null, rows)));
   }
 
   function userControls() {
-    if (!userSheet.editable) return "";
+    if (!userSheet.editable) return null;
     const locked = userSheet.refusals.length
       ? `Save is locked: ${userSheet.refusals.length} cell(s) cannot work on the desk -- see the red rows.`
       : "";
-    return `<span class="state is-warn user-dirty-badge"${userSheet.dirty ? "" : " hidden"}>Unsaved changes</span>` +
-      `<button type="button" class="btn btn-secondary btn-sm" data-user-discard${userSheet.dirty ? "" : " hidden"}>Discard</button>` +
-      `<button type="button" class="btn btn-primary btn-sm" data-user-save title="${esc(locked || "Save user.csv")}"` +
-      `${userSheet.dirty || userSheet.behind ? "" : " hidden"}${userSheet.refusals.length ? " disabled" : ""}>Save user.csv</button>` +
-      '<button type="button" class="btn btn-secondary btn-sm" data-user-add>Add a slot</button>';
+    return [
+      h("span", { class: "state is-warn user-dirty-badge", hidden: !userSheet.dirty }, "Unsaved changes"),
+      h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-user-discard": true,
+                    hidden: !userSheet.dirty }, "Discard"),
+      h("button", { type: "button", class: "btn btn-primary btn-sm", "data-user-save": true,
+                    title: locked || "Save user.csv", hidden: !(userSheet.dirty || userSheet.behind),
+                    disabled: !!userSheet.refusals.length || !!userSheet.saving }, "Save user.csv"),
+    ];
   }
 
   function userNoteBox() {
-    const locked = userSheet.refusals.length
-      ? '<div class="sheet-refusals" role="alert"><strong>Save is locked:</strong> ' +
-        `${userSheet.refusals.length} cell(s) cannot work on the desk, each named in red under its row.</div>`
-      : "";
-    const note = userSheet.note
-      ? `<div class="save-note is-${esc(userSheet.noteKind || "ok")}" role="status">${esc(userSheet.note)}</div>` : "";
-    const behind = userSheet.editable && userSheet.behind && !userSheet.dirty
-      ? '<div class="save-note is-warn" role="status">user.csv says things this plan does not have ' +
-        "yet (a rebuild replaced them, or it was edited in another program). Save lays the sheet " +
-        "onto the plan.</div>" : "";
-    return `<div class="sheet-note">${userSheet.editable ? esc(USER_NOTE)
-      : "Read-only: " + esc(busReadOnlyWhy().replace("busses.csv", "user.csv"))}</div>${behind}${locked}${note}`;
+    return [h("div", { class: "sheet-note" }, userSheet.editable ? USER_NOTE
+      : "Read-only: " + busReadOnlyWhy().replace("busses.csv", "user.csv")),
+      behindNote(userSheet, "user.csv"), lockedNote(userSheet), saveNote(userSheet)];
   }
 
   // ---- the Outputs table: outputs.csv --------------------
@@ -1203,15 +1240,17 @@
   // the plan's own rows, and its first Save writes the file. The row's left
   // edge says what feeds it; the swatch is the desk's own colour for the
   // source.
-  const OUT_COLS = ["output", "source", "notes"];
   const OUT_NOTE = "Every output socket the desk patches, one row each: what feeds it, in the " +
     "desk's own words. Runs that go up together show as one line; open one to edit its rows. A row " +
     "may be typed as a run too (USB 1-16 from AES50-A 1-16), and Save writes it one row per socket. " +
-    "Type OFF as the source to disconnect a socket. Save writes outputs.csv and updates the build plan.";
+    "Type OFF as the source to disconnect a socket. Monitor 1 (the phones) and Monitor 2 (the monitor " +
+    "speakers) say what each monitor listens to: a Main, Matrix, Bus or Aux (Matrix 4). Save writes " +
+    "outputs.csv and updates the build plan.";
   const OUT_KINDS = [["split", "straight from an input socket"], ["mix", "a bus, Main or Matrix"],
     ["usr", "a user signal or patch (USR)"], ["other", "a send, the monitor or the oscillator"]];
+  // `columns` is the server's (`outputs_sheet.COLUMNS`).
   const outSheet = {
-    loaded: false, source: null, rows: [], original: [], display: { sockets: {}, objects: {} },
+    loaded: false, source: null, columns: [], rows: [], original: [], display: { sockets: {}, objects: {} },
     dirty: false, refusals: [], note: "", noteKind: "", behind: false, editable: false, open: {},
   };
   const OUT_OBJECT_WORDS = { bus: "Bus", main: "Main", matrix: "Matrix", mtx: "Matrix", mx: "Matrix" };
@@ -1219,7 +1258,26 @@
   // `LCL 3` -> {group: "LCL", n: 3}; `AES50-B 12` keeps its whole group.
   function outParseSocket(text) {
     const m = /^\s*(AES50-[ABC]|[A-Z]+)\s*(\d+)\s*$/i.exec(String(text || ""));
-    return m ? { group: m[1].toUpperCase(), n: Number(m[2]) } : null;
+    return m && !/^monitor$/i.test(m[1]) ? { group: m[1].toUpperCase(), n: Number(m[2]) } : null;
+  }
+
+  // A monitor row: `Monitor 1` (the phones) or `Monitor 2`
+  // (the monitor speakers), and the Main, Matrix, Bus or Aux it listens to.
+  function outMonitor(text) {
+    const m = /^\s*monitor\s*(\d+)\s*$/i.exec(String(text || ""));
+    return m ? Number(m[1]) : null;
+  }
+
+  function outMonitorSource(text) {
+    const m = /^\s*(bus|main|matrix|mtx|mx|aux)\s*\.?\s*(\d+)\s*[LR]?\s*$/i.exec(String(text || ""));
+    if (!m) return null;
+    const kind = m[1].toLowerCase() === "aux" ? "Aux" : OUT_OBJECT_WORDS[m[1].toLowerCase()];
+    return { kind: "other", group: kind, n: Number(m[2]), obj: `${kind} ${Number(m[2])}` };
+  }
+
+  function outRowSource(row) {
+    return outMonitor(row && row.output) !== null ? outMonitorSource(row && row.source)
+      : outParseSource(row && row.source);
   }
 
   // A source cell: an input socket (`split`), a bus's, Main's or Matrix's
@@ -1243,12 +1301,15 @@
 
   function outLabel(row) {
     const s = outParseSocket(row && row.output);
+    const monitor = outMonitor(row && row.output);
+    if (monitor !== null) return `Monitor ${monitor}`;
     return s ? `${s.group} ${s.n}` : String((row && row.output) || "").trim();
   }
 
   function loadOutputsSheetPayload(data) {
     outSheet.loaded = true;
     outSheet.source = data.outputs_sheet || null;
+    outSheet.columns = (outSheet.source && outSheet.source.columns) || [];
     const rows = (outSheet.source ? outSheet.source.rows : data.derived) || [];
     outSheet.rows = rows.map((r) => Object.assign({}, r));
     outSheet.original = rows.map((r) => Object.assign({}, r));
@@ -1268,34 +1329,56 @@
     return outSheet.refusals.filter((r) => r.row === label && (col === undefined || r.column === col));
   }
 
-  // The rows as runs, from the sheet as it was read (an edit does not fold
-  // or unfold the table under the cursor): consecutive sockets of one group,
-  // fed by consecutive sources of one group, a bus's, Main's or Matrix's run
-  // staying on its one object. Each run is a list of row indexes.
+  // Whether `row` carries on the run `prev` ends: the next socket of the same
+  // group, fed by the next source of the same group, a bus's, Main's or
+  // Matrix's run staying on its one object.
+  function outFollows(prev, row) {
+    const out = outParseSocket((row || {}).output);
+    const src = outParseSource((row || {}).source);
+    const pOut = outParseSocket((prev || {}).output);
+    const pSrc = outParseSource((prev || {}).source);
+    return !!(out && src && pOut && pSrc && out.group === pOut.group && out.n === pOut.n + 1 &&
+      src.kind === pSrc.kind && src.group === pSrc.group && src.n === pSrc.n + 1 &&
+      (src.kind !== "mix" || src.obj === pSrc.obj));
+  }
+
+  // The rows as runs. Folded from the sheet as it was read, so an edit never
+  // folds rows together under the cursor; then each run is cut wherever its
+  // rows as they are now stop following on: USB 1-9 with its
+  // first row made USB 17 is USB 17 and USB 2-9, never "USB 17-9". A piece
+  // keeps its run's open state (`parent`), so the rows being edited stay in
+  // view. Each run is a list of row indexes.
   function outRuns() {
-    const runs = [];
+    const read = [];
     outSheet.rows.forEach((_row, i) => {
-      const row = outSheet.original[i] || {};
-      const out = outParseSocket(row.output);
-      const src = outParseSource(row.source);
-      const last = runs.length ? runs[runs.length - 1] : null;
-      const prev = last ? outSheet.original[last[last.length - 1]] || {} : null;
-      const pOut = prev && outParseSocket(prev.output);
-      const pSrc = prev && outParseSource(prev.source);
-      if (out && src && pOut && pSrc && out.group === pOut.group && out.n === pOut.n + 1 &&
-          src.kind === pSrc.kind && src.group === pSrc.group && src.n === pSrc.n + 1 &&
-          (src.kind !== "mix" || src.obj === pSrc.obj)) {
+      const last = read.length ? read[read.length - 1] : null;
+      if (last && outFollows(outSheet.original[last[last.length - 1]], outSheet.original[i])) {
         last.push(i);
       } else {
-        runs.push([i]);
+        read.push([i]);
       }
+    });
+    const runs = [];
+    read.forEach((run) => {
+      const parent = (outSheet.original[run[0]] || {}).output || "";
+      let piece = [run[0]];
+      const keep = () => { piece.parent = parent; runs.push(piece); };
+      run.slice(1).forEach((i) => {
+        if (outFollows(outSheet.rows[piece[piece.length - 1]], outSheet.rows[i])) {
+          piece.push(i);
+        } else {
+          keep();
+          piece = [i];
+        }
+      });
+      keep();
     });
     return runs;
   }
 
   // A run's header, from its rows as they are now: a run whose
-  // rows were renumbered says so. A cell that reads as no socket or source
-  // yet, mid-edit, says what the run was read as.
+  // rows were renumbered says so. `outRuns` has cut a run wherever its rows
+  // stop following on, so the range is never backwards or gapped.
   function outRunWords(run) {
     const words = (rows) => {
       const first = rows[run[0]] || {};
@@ -1317,134 +1400,133 @@
   function outSwatch(src) {
     const d = outSheet.display || {};
     let colour = null;
-    if (src && src.kind === "mix") colour = ((d.objects || {})[src.obj] || {}).colour;
+    if (src && src.obj) colour = ((d.objects || {})[src.obj] || {}).colour;
     else if (src && src.kind === "split") colour = (d.sockets || {})[`${src.group} ${src.n}`];
-    if (!colour) return '<span class="out-no-swatch" aria-hidden="true"></span>';
-    const what = src.kind === "mix" ? src.obj : `${src.group} ${src.n}`;
-    return `<span class="colour-chip" data-colour="${esc(colour)}" ` +
-      `title="${esc(colour.charAt(0).toUpperCase() + colour.slice(1))}, the desk's color for ${esc(what)}"></span>`;
+    if (!colour) return h("span", { class: "out-no-swatch", "aria-hidden": "true" });
+    const what = src.obj ? src.obj : `${src.group} ${src.n}`;
+    return h("span", { class: "colour-chip", "data-colour": colour,
+      title: `${colour.charAt(0).toUpperCase() + colour.slice(1)}, the desk's color for ${what}` });
   }
 
   function outObjectName(src) {
-    if (!src || src.kind !== "mix") return "";
+    if (!src || !src.obj) return null;
     const name = (((outSheet.display || {}).objects || {})[src.obj] || {}).name || "";
-    return name && name !== src.obj ? ` <span class="setup-dim out-objname">${esc(name)}</span>` : "";
+    return name && name !== src.obj ? [" ", h("span", { class: "setup-dim out-objname" }, name)] : null;
   }
 
-  function outRowHtml(i, alt, member) {
+  function outRowEls(i, alt, member) {
     const row = outSheet.rows[i];
     const label = outLabel(row);
     const editable = outSheet.editable;
-    const src = outParseSource(row.source);
+    const src = outRowSource(row);
     const refused = outRefusals(label);
     const removed = isRemoved(row.source);
     const mark = (col) => (outRowEdited(i, col) ? " is-edited" : "") +
       (outRefusals(label, col).length ? " is-refused" : "");
     const field = (col, extra) => editable
-      ? `<input type="text" class="cell-text${mark(col)}${extra || ""}" data-out-row="${i}" ` +
-        `data-out-col="${col}" aria-label="${esc(label || "new socket")} ${col}" value="${esc(row[col] || "")}"` +
-        ` title="${esc(row[col] || "")}">`
-      : `<span class="out-text">${row[col] ? esc(row[col]) : DASH}</span>`;
-    let html = `<tr class="row-primary out-row out-kind-${src ? src.kind : "none"}${alt ? " alt" : ""}` +
-      `${member ? " out-run-member" : ""}${refused.length ? " row-refused" : ""}` +
-      `${removed ? " row-removed" : ""}" data-out-label="${esc(label)}">` +
-      '<td class="col-expand"></td>' +
-      `<td class="cell-input col-out-output">${field("output")}</td>` +
-      `<td class="cell-input col-out-source"><span class="out-arrow" aria-hidden="true">&larr;</span>` +
-      `${outSwatch(src)}${field("source")}${outObjectName(src)}` +
-      `${removed ? removedTag("outputs.csv", !outRowEdited(i, "source")) : ""}</td>` +
-      `<td class="cell-input col-out-notes">${field("notes")}</td>` +
-      removeCell("data-out-remove", String(i), editable && !removed) +
-      findingsCell(cardId("socket", label)) + "</tr>";
+      ? h("input", { type: "text", class: `cell-text${mark(col)}${extra || ""}`, "data-out-row": i,
+                     "data-out-col": col, "aria-label": `${label || "new socket"} ${col}`, value: row[col] || "",
+                     title: row[col] || "" })
+      : h("span", { class: "out-text" }, row[col] || dashEl());
+    const out = [h("tr", { class: `row-primary out-row out-kind-${src ? src.kind : "none"}${alt ? " alt" : ""}` +
+                                  `${member ? " out-run-member" : ""}${refused.length ? " row-refused" : ""}` +
+                                  `${removed ? " row-removed" : ""}`, "data-out-label": label },
+      h("td", { class: "col-expand" }),
+      h("td", { class: "cell-input col-out-output" }, field("output")),
+      h("td", { class: "cell-input col-out-source" }, h("span", { class: "out-arrow", "aria-hidden": "true" }, "\u2190"),
+        outSwatch(src), field("source"), outObjectName(src),
+        removed ? removedTag("outputs.csv", !outRowEdited(i, "source")) : null),
+      h("td", { class: "cell-input col-out-notes" }, field("notes")),
+      removeCell("data-out-remove", String(i), editable && !removed),
+      findingsCellEl(cardId("socket", label)))];
     refused.forEach((r) => {
-      html += `<tr class="row-refusal"><td></td><td colspan="5">${esc(r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "")}` +
-        `${esc(r.reason)}</td></tr>`;
+      out.push(h("tr", { class: "row-refusal" }, h("td"), h("td", { colspan: 5 },
+        (r.column ? `${r.column}${r.value ? " " + JSON.stringify(r.value) : ""}: ` : "") + r.reason)));
     });
-    return html;
+    return out;
   }
 
-  function outRunHtml(run, alt, open) {
+  function outRunEl(run, alt, open) {
     const [output, source] = outRunWords(run);
     const src = outParseSource((outSheet.original[run[0]] || {}).source);
     const key = (outSheet.original[run[0]] || {}).output || "";
     const what = open ? "hide" : "show";
-    const cell = (text) => open ? `<span class="out-run-text">${esc(text)}</span>`
-      : `<span class="badge-ro out-badge" title="Open the run to edit its ${run.length} sockets">${esc(text)}</span>`;
-    return `<tr class="row-primary out-run ${open ? "out-run-open" : "out-run-closed"} ` +
-      `out-kind-${src ? src.kind : "none"}${alt ? " alt" : ""}" data-out-run="${esc(key)}">` +
-      `<td class="col-expand"><button type="button" class="row-expand-btn" data-out-toggle="${esc(key)}" ` +
-      `aria-expanded="${open ? "true" : "false"}" aria-label="${esc(output)}: ${what} its ${run.length} rows">` +
-      '<span class="chevron" aria-hidden="true">&#9656;</span></button></td>' +
-      `<td class="col-out-output">${cell(output)}</td>` +
-      `<td class="col-out-source"><span class="out-arrow" aria-hidden="true">&larr;</span>` +
-      `${outSwatch(src)}${cell(source)}${outObjectName(src)}</td>` +
-      '<td class="col-out-notes"></td>' + removeCell("data-out-remove-run", key,
-        outSheet.editable && !run.every((i) => isRemoved((outSheet.rows[i] || {}).source))) +
-      '<td class="col-findings"></td></tr>';
+    const cell = (text) => open ? h("span", { class: "out-run-text" }, text)
+      : h("span", { class: "badge-ro out-badge", title: `Open the run to edit its ${run.length} sockets` }, text);
+    return h("tr", { class: `row-primary out-run ${open ? "out-run-open" : "out-run-closed"} ` +
+                            `out-kind-${src ? src.kind : "none"}${alt ? " alt" : ""}`, "data-out-run": key },
+      h("td", { class: "col-expand" },
+        h("button", { type: "button", class: "row-expand-btn", "data-out-toggle": key,
+                      "aria-expanded": open ? "true" : "false",
+                      "aria-label": `${output}: ${what} its ${run.length} rows` },
+          h("span", { class: "chevron", "aria-hidden": "true" }, "\u25B8"))),
+      h("td", { class: "col-out-output" }, cell(output)),
+      h("td", { class: "col-out-source" }, h("span", { class: "out-arrow", "aria-hidden": "true" }, "\u2190"),
+        outSwatch(src), cell(source), outObjectName(src)),
+      h("td", { class: "col-out-notes" }),
+      removeCell("data-out-remove-run", key,
+        outSheet.editable && !run.every((i) => isRemoved((outSheet.rows[i] || {}).source))),
+      h("td", { class: "col-findings" }));
   }
 
   function outputsTable() {
-    let html = "";
+    const rows = [];
     let alt = false;
     outRuns().forEach((run) => {
       if (run.length === 1) {
-        html += outRowHtml(run[0], alt, false);
+        rows.push(outRowEls(run[0], alt, false));
       } else {
         const key = (outSheet.original[run[0]] || {}).output || "";
         // A run with an edited or refused row stays open: its rows are where
         // the edit is.
-        const busy = run.some((i) => OUT_COLS.some((c) => outRowEdited(i, c)) ||
+        const busy = run.some((i) => outSheet.columns.some((c) => outRowEdited(i, c)) ||
           outRefusals(outLabel(outSheet.rows[i])).length);
-        const open = !!outSheet.open[key] || busy;
-        html += outRunHtml(run, alt, open);
-        if (open) run.forEach((i, j) => { html += outRowHtml(i, j % 2 === 1, true); });
+        const open = !!outSheet.open[key] || !!outSheet.open[run.parent] || busy;
+        rows.push(outRunEl(run, alt, open));
+        if (open) run.forEach((i, j) => { rows.push(outRowEls(i, j % 2 === 1, true)); });
       }
       alt = !alt;
     });
-    return '<div class="table-wrap ct-wrap"><table class="ct ct-compact ct-sheet" id="plan-sockets-table">' +
-      "<thead><tr>" +
-      '<th class="col-expand"><span class="visually-hidden">Expand</span></th>' +
-      '<th class="col-out-output" title="The output socket, as the desk names it">Output</th>' +
-      '<th class="col-out-source" title="What feeds it: one of the desk\'s source groups and a number">Source</th>' +
-      '<th class="col-out-notes">Notes</th>' + REMOVE_TH + FINDINGS_TH +
-      `</tr></thead><tbody>${html}</tbody></table></div>`;
+    return h("div", { class: "table-wrap ct-wrap" },
+      h("table", { class: "ct ct-compact ct-sheet", id: "plan-sockets-table" },
+        h("thead", null, h("tr", null,
+          h("th", { class: "col-expand" }, h("span", { class: "visually-hidden" }, "Expand")),
+          h("th", { class: "col-out-output", title: "The output socket, as the desk names it" }, "Output"),
+          h("th", { class: "col-out-source", title: "What feeds it: one of the desk's source groups and a number" }, "Source"),
+          h("th", { class: "col-out-notes" }, "Notes"), removeTh(), findingsTh())),
+        h("tbody", null, rows)));
   }
 
   function outControls() {
-    if (!outSheet.editable) return "";
+    if (!outSheet.editable) return null;
     const locked = outSheet.refusals.length
       ? `Save is locked: ${outSheet.refusals.length} cell(s) cannot work on the desk -- see the red rows.`
       : "";
     const unsaved = outSheet.dirty || outSheet.behind || !(outSheet.source && outSheet.source.present);
-    return `<span class="state is-warn out-dirty-badge"${outSheet.dirty ? "" : " hidden"}>Unsaved changes</span>` +
-      `<button type="button" class="btn btn-secondary btn-sm" data-out-discard${outSheet.dirty ? "" : " hidden"}>Discard</button>` +
-      `<button type="button" class="btn btn-primary btn-sm" data-out-save title="${esc(locked || "Save outputs.csv")}"` +
-      `${unsaved ? "" : " hidden"}${outSheet.refusals.length ? " disabled" : ""}>Save outputs.csv</button>` +
-      '<button type="button" class="btn btn-secondary btn-sm" data-out-add>Add a socket</button>';
+    return [
+      h("span", { class: "state is-warn out-dirty-badge", hidden: !outSheet.dirty }, "Unsaved changes"),
+      h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-out-discard": true,
+                    hidden: !outSheet.dirty }, "Discard"),
+      h("button", { type: "button", class: "btn btn-primary btn-sm", "data-out-save": true,
+                    title: locked || "Save outputs.csv", hidden: !unsaved,
+                    disabled: !!outSheet.refusals.length || !!outSheet.saving }, "Save outputs.csv"),
+    ];
   }
 
   function outNoteBox() {
-    const locked = outSheet.refusals.length
-      ? '<div class="sheet-refusals" role="alert"><strong>Save is locked:</strong> ' +
-        `${outSheet.refusals.length} cell(s) cannot work on the desk, each named in red under its row.</div>`
-      : "";
-    const note = outSheet.note
-      ? `<div class="save-note is-${esc(outSheet.noteKind || "ok")}" role="status">${esc(outSheet.note)}</div>` : "";
     const fresh = outSheet.editable && outSheet.source && !outSheet.source.present && !outSheet.dirty
-      ? '<div class="save-note is-warn" role="status">This show has no outputs.csv yet -- these are ' +
-        "the plan's outputs. Save writes outputs.csv, which will then take priority over " +
-        "conventions and instructions during a build.</div>" : "";
-    const behind = outSheet.editable && outSheet.behind && !outSheet.dirty
-      ? '<div class="save-note is-warn" role="status">outputs.csv says things this plan does not have ' +
-        "yet (a rebuild replaced them, or it was edited in another program). Save lays the sheet " +
-        "onto the plan.</div>" : "";
-    const legend = '<div class="out-legend" aria-label="What the edge of a row says">' +
-      OUT_KINDS.map(([kind, words]) => `<span class="out-key out-kind-${kind}">${esc(words)}</span>`).join("") +
-      '<span class="out-key-note"><span class="colour-chip" data-colour="red"></span>' +
-      "the desk's own color for the source</span></div>";
-    return `<div class="sheet-note">${outSheet.editable ? esc(OUT_NOTE)
-      : "Read-only: " + esc(busReadOnlyWhy().replace("busses.csv", "outputs.csv"))}</div>` +
-      `${fresh}${behind}${locked}${note}${legend}`;
+      ? h("div", { class: "save-note is-warn", role: "status" }, "This show has no outputs.csv yet -- these are " +
+          "the plan's outputs. Save writes outputs.csv, which will then take priority over " +
+          "conventions and instructions during a build.")
+      : null;
+    const legend = h("div", { class: "out-legend", "aria-label": "What the edge of a row says" },
+      OUT_KINDS.map(([kind, words]) => h("span", { class: `out-key out-kind-${kind}` }, words)),
+      h("span", { class: "out-key-note" }, h("span", { class: "colour-chip", "data-colour": "red" }),
+        "the desk's own color for the source"));
+    return [h("div", { class: "sheet-note" }, outSheet.editable
+      ? (planless() ? OUT_NOTE.replace(/ Save writes outputs\.csv and updates the build plan\.$/, " " + NO_PLAN_NOTE) : OUT_NOTE)
+      : "Read-only: " + busReadOnlyWhy().replace("busses.csv", "outputs.csv")),
+      fresh, behindNote(outSheet, "outputs.csv"), lockedNote(outSheet), saveNote(outSheet), legend];
   }
 
   // A bus's, Main's or Matrix's sockets, as the Outputs table has them now:
@@ -1461,9 +1543,8 @@
     } else if (derived && derived.outputs) {
       words = String(derived.outputs).split(/[;,]/).map((w) => w.trim()).filter((w) => w);
     }
-    if (!words.length) return `<span class="setup-dim">${DASH}</span>`;
-    return words.map((w) => `<span class="badge-ro" title="${esc(w)} carries ${esc(label)}; edit it in Outputs">` +
-      `${esc(w)}</span>`).join("");
+    if (!words.length) return h("span", { class: "setup-dim" }, dashEl());
+    return words.map((w) => h("span", { class: "badge-ro", title: `${w} carries ${label}; edit it in Outputs` }, w));
   }
 
   // ---- the table's own controls ----------------------------------------
@@ -1500,6 +1581,8 @@
         setDetail(row, expand.getAttribute("aria-expanded") !== "true");
         return;
       }
+      const newSheet = ev.target.closest("[data-new-sheet]");
+      if (newSheet) { newDeskSheet(newSheet.dataset.newSheet); return; }
       if (ev.target.closest("[data-bus-save]")) {
         saveBusSheet();
         return;
@@ -1574,7 +1657,7 @@
   function markRowProblems() {
     if (!SP_ || !SP_.inputEditor) return;
     SP_.inputEditor.rows().forEach((row) => {
-      document.querySelectorAll('#plan-rows tr[data-input-key="' + row.key + '"]').forEach((tr) => {
+      document.querySelectorAll('#plan-rows tr[data-input-key="' + CSS.escape(row.key) + '"]').forEach((tr) => {
         tr.classList.toggle("row-invalid", !!row.problems);
         tr.title = row.problems;
       });
@@ -1583,16 +1666,19 @@
 
   // ---- the Findings column ---------------------------------------------
   // One per row: coloured badges counting that row's
-  // findings in the dock -- E (errors, red), W (warnings, amber) and I
-  // (info, quiet: an inferred choice announces itself at INFO, so it is
-  // worth a glance, but it is drawn outlined so it never outshouts a
-  // warning). A finding belongs to a row when one of its jump links lands
+  // findings in the dock -- E (errors, red), W (warnings, amber), I
+  // (info: something to review, drawn outlined so it never outshouts a
+  // warning) and N (notes: an inferred choice announces itself as a NOTE,
+  // the quietest). A finding belongs to a row when one of its jump links lands
   // on that row (`#plan-channel-kick`), or its `where` names it -- the
   // dock's own targeting (see findingRowIds). Ticked (addressed) findings
   // are not counted, as the dock's own count does not count them.
   // Redrawn whenever the dock is (`onFindingsChange`), and after every
   // table draw.
-  const FINDING_SEVS = [["error", "E", "error"], ["warning", "W", "warning"], ["info", "I", "info"]];
+  // Each severity, worst first (the server's ladder), with
+  // its badge letter and its word.
+  const FINDING_SEVS = ((SP_ && SP_.severities && SP_.severities.names) || [])
+    .map((sev) => [sev, sev.charAt(0).toUpperCase(), sev]);
 
   // The rows a finding is about: every row one of its jump links lands
   // on, and the row its structured `where` names (`channels[Snare].patch`)
@@ -1620,29 +1706,40 @@
   }
 
   function rowFindings(id) {
-    const out = { error: [], warning: [], info: [] };
+    const out = Object.fromEntries(FINDING_SEVS.map(([sev]) => [sev, []]));
     if (!SP_ || !SP_.findings) return out;
     // What the dock shows: a finding two producers published
     // is one row there, so it is one on the badge too.
     (SP_.shownFindings ? SP_.shownFindings() : SP_.findings()).forEach((f) => {
       if (f._resolved) return;
       if (!findingRowIds(f)[id]) return;
-      const sev = out[f.severity] ? f.severity : "info";
+      const sev = out[f.severity] ? f.severity : "note";
       out[sev].push(f);
     });
     return out;
   }
 
+  // The rows saved, not built (Build Changes), by row id:
+  // `paintSavedRows` fills it, and the Findings cell carries their tag.
+  let savedRowIds = new Set();
+  // `GET /api/build/changes`: the rows saved, not built, whether a model is
+  // set up, and the standing preview.
+  let changesState = { rows: [], model_ready: false, model_why: null, preview: null };
+
   function paintFindingBadges() {
     document.querySelectorAll("#plan-render [data-findings-for]").forEach((td) => {
       const found = rowFindings(td.dataset.findingsFor);
-      td.innerHTML = FINDING_SEVS.filter(([sev]) => found[sev].length).map(([sev, letter, word]) => {
+      td.replaceChildren(...FINDING_SEVS.filter(([sev]) => found[sev].length).map(([sev, letter, word]) => {
         const n = found[sev].length;
         const title = `${n} ${word}${n === 1 ? "" : "s"} about this row in the findings list -- click to find ` +
           (n === 1 ? "it" : "them");
-        return `<button type="button" class="fbadge fbadge-${sev}" data-sev="${sev}" title="${esc(title)}" ` +
-          `aria-label="${esc(title)}">${letter}<span class="fbadge-n">${n}</span></button>`;
-      }).join("");
+        return h("button", { type: "button", class: `fbadge fbadge-${sev}`, "data-sev": sev, title: title,
+                             "aria-label": title }, letter, h("span", { class: "fbadge-n" }, n));
+      }));
+      const saved = savedRowIds.has(td.dataset.findingsFor);
+      if (saved) td.append(h("span", { class: "state is-warn saved-tag" }, "Saved, not built"));
+      const tr = td.closest("tr");
+      if (tr) tr.classList.toggle("row-unbuilt", saved);
     });
   }
 
@@ -1659,7 +1756,9 @@
 
   function countLine(counts) {
     const parts = [];
-    [["error", "error", "errors"], ["warning", "warning", "warnings"], ["info", "info", "info"]]
+    // Worst first, as the server ranks them; "info" has no
+    // plural.
+    FINDING_SEVS.map(([sev]) => [sev, sev, sev === "info" ? sev : sev + "s"])
       .forEach(([sev, one, many]) => {
         if (counts[sev]) parts.push(counts[sev] + " " + (counts[sev] === 1 ? one : many));
       });
@@ -1670,11 +1769,11 @@
     const line = document.getElementById("plan-findings-summary");
     if (!line || !SP_) return;
     const meta = (current && current.plan && current.plan.meta) || {};
-    const counts = { error: 0, warning: 0, info: 0 };
+    const counts = Object.fromEntries(FINDING_SEVS.map(([sev]) => [sev, 0]));
     const shown = SP_.shownFindings ? SP_.shownFindings() : SP_.findings();
     shown.forEach((f) => {
       if (f._resolved || PLAN_PRODUCERS.indexOf(f._producer) === -1) return;
-      counts[counts[f.severity] != null ? f.severity : "info"] += 1;
+      counts[counts[f.severity] != null ? f.severity : "note"] += 1;
     });
     const ran = [];
     if (meta.verify_findings == null) ran.push("verify not run");
@@ -1702,9 +1801,8 @@
   // is the one block on this page nobody needs to see to build the
   // show, and a build can carry hundreds of lines of it.
   function renderBuildLog(buildLog) {
-    if (!buildLog || !Object.keys(buildLog).length) return "";
-    let body = "";
-    for (const role of Object.keys(buildLog).sort()) {
+    if (!buildLog || !Object.keys(buildLog).length) return null;
+    const roles = Object.keys(buildLog).sort().map((role) => {
       const entry = buildLog[role] || {};
       const notes = entry.notes || [];
       const usage = entry.usage || {};
@@ -1713,41 +1811,33 @@
         // Claude's prompt cache. "in" is every input token;
         // what was read from and written to the cache follows it.
         const cacheBits = [];
-        if (usage.cache_read) cacheBits.push(`${esc(usage.cache_read)} read from cache`);
-        if (usage.cache_write) cacheBits.push(`${esc(usage.cache_write)} written to cache`);
-        usageBits.push(`${esc(usage.input != null ? usage.input : "?")} in` +
+        if (usage.cache_read) cacheBits.push(`${usage.cache_read} read from cache`);
+        if (usage.cache_write) cacheBits.push(`${usage.cache_write} written to cache`);
+        usageBits.push(`${usage.input != null ? usage.input : "?"} in` +
           (cacheBits.length ? ` (${cacheBits.join(", ")})` : "") +
-          `, ${esc(usage.output != null ? usage.output : "?")} out`);
+          `, ${usage.output != null ? usage.output : "?"} out`);
       }
       // "~" marks an estimate (Claude reports no separate count).
       if (usage.thinking) {
-        usageBits.push(`${usage.thinking_source === "reported" ? "" : "~"}` +
-          `${esc(usage.thinking)} thinking`);
+        usageBits.push(`${usage.thinking_source === "reported" ? "" : "~"}${usage.thinking} thinking`);
       }
-      if (usage.cost != null) usageBits.push(`$${esc(usage.cost.toFixed(2))}`);
+      if (usage.cost != null) usageBits.push(`$${usage.cost.toFixed(2)}`);
       // The critic and the watchlist run on their own model (Haiku by
       // default, 2026-09-28), so the heading names it: "critic
       // (claude-haiku-4-5, 41,771 in, ...)" reads differently from the
       // generator's line, and should.
-      if (usage.model) usageBits.unshift(esc(usage.model));
-      if (usage.effort) usageBits.push(`effort ${esc(usage.effort)}`);
-      body += `<div class="setup-buildlog-role"><h4>${esc(role)}` +
-        (usageBits.length ? ` <span class="setup-dim">(${usageBits.join(", ")})</span>` : "") +
-        "</h4>";
-      if (!notes.length) {
-        body += '<p class="setup-dim">No thinking-summary lines recorded.</p>';
-      } else {
-        body += '<ul class="setup-buildlog-notes">';
-        for (const n of notes) {
-          const t = typeof n.t === "number" ? `${n.t.toFixed(1)}s` : "?";
-          body += `<li><span class="setup-dim">${esc(t)}</span> ${esc(n.text || "")}</li>`;
-        }
-        body += "</ul>";
-      }
-      body += "</div>";
-    }
-    return '<details class="setup-provenance setup-buildlog"><summary>Build log</summary>' +
-      body + "</details>";
+      if (usage.model) usageBits.unshift(usage.model);
+      if (usage.effort) usageBits.push(`effort ${usage.effort}`);
+      return h("div", { class: "setup-buildlog-role" },
+        h("h4", null, role,
+          usageBits.length ? [" ", h("span", { class: "setup-dim" }, `(${usageBits.join(", ")})`)] : null),
+        notes.length
+          ? h("ul", { class: "setup-buildlog-notes" }, notes.map((n) => h("li", null,
+              h("span", { class: "setup-dim" }, typeof n.t === "number" ? `${n.t.toFixed(1)}s` : "?"),
+              " ", n.text || "")))
+          : h("p", { class: "setup-dim" }, "No thinking-summary lines recorded."));
+    });
+    return h("details", { class: "setup-provenance setup-buildlog" }, h("summary", null, "Build log"), roles);
   }
 
   // ---- Step 04's Plan block -------------------------------
@@ -1783,23 +1873,23 @@
   function sourceLine(plan, where) {
     const meta = plan.meta || {};
     const path = where && (where.display_path || where.path);
-    let html = path
-      ? `The plan in <code title="${esc(where.path || "")}">${esc(path)}</code>`
-      : "The plan (no path recorded)";
-    if (meta.generated_at) html += `, built ${esc(fmtWhen(meta.generated_at))}`;
+    const out = [path ? ["The plan in ", h("code", { title: where.path || "" }, path)]
+      : "The plan (no path recorded)"];
+    if (meta.generated_at) out.push(`, built ${fmtWhen(meta.generated_at)}`);
     // Which WING this plan's socket numbers were checked
     // against. A plan built before then has no such field; say so rather
     // than leave it out.
-    html += meta.console_model
-      ? ` for a <b>${esc(consoleNames[meta.console_model] || meta.console_model)}</b>.`
-      : '. <span class="meta">Console model not stated -- built by an older version.</span>';
+    out.push(meta.console_model
+      ? [" for a ", h("b", null, consoleNames[meta.console_model] || meta.console_model), "."]
+      : [". ", h("span", { class: "meta" }, "Console model not stated -- built by an older version.")]);
     const changes = changesOf(plan);
     if (changes) {
       const prev = where && where.previous_generated_at;
-      html += ` <span class="meta">It replaced <code>${esc(changes.against || "plan.previous.json")}</code>` +
-        (prev ? `, built ${esc(fmtWhen(prev, sameDay(prev, meta.generated_at)))}` : "") + ".</span>";
+      out.push(" ", h("span", { class: "meta" }, "It replaced ",
+        h("code", null, changes.against || "plan.previous.json"),
+        prev ? `, built ${fmtWhen(prev, sameDay(prev, meta.generated_at))}` : null, "."));
     }
-    return html;
+    return out;
   }
 
   // Verify's verdict as one severity tag -- today's run when the server
@@ -1808,7 +1898,7 @@
   // (`paintFindingsSummary`, redrawn whenever the dock is).
   function verifyLine(meta) {
     const v = (current && current.verify_now) || meta.verify_at_generation;
-    let html = "";
+    let badge = null;
     if (v) {
       // Severity tags; a skipped verify is
       // a neutral state, not a note.
@@ -1821,9 +1911,9 @@
         label = `Verify: ${errors} error${errors === 1 ? "" : "s"} · ` +
           `${warnings} warning${warnings === 1 ? "" : "s"}`;
       }
-      html += `<span class="${cls}" id="plan-verify-badge">${esc(label)}</span>`;
+      badge = h("span", { class: cls, id: "plan-verify-badge" }, label);
     }
-    return html + '<span class="findings-summary" id="plan-findings-summary"></span>';
+    return [badge, h("span", { class: "findings-summary", id: "plan-findings-summary" })];
   }
 
   // The plan in one line of counts (the plan stats could be condensed a lot).
@@ -1832,18 +1922,17 @@
     const aux = channels.filter((c) => c.bank === "aux");
     const strips = channels.filter((c) => c.bank !== "aux");
     const stereo = strips.filter(isStereo).length;
-    const count = (n, one, many, extra) =>
-      `<span><b>${n}</b> ${n === 1 ? one : many}${extra ? ` <span class="meta">(${extra})</span>` : ""}</span>`;
+    const count = (n, one, many, extra) => h("span", null, h("b", null, n), ` ${n === 1 ? one : many}`,
+      extra ? [" ", h("span", { class: "meta" }, `(${extra})`)] : null);
     const n = (obj) => Object.keys(obj || {}).length;
-    return '<p class="facts" id="plan-facts">' +
-      count(strips.length, "channel", "channels", stereo ? `${stereo} stereo` : "") +
-      (aux.length ? count(aux.length, "aux", "aux") : "") +
-      count(n(plan.busses), "bus", "busses") +
-      count(n(plan.outputs), "output", "outputs") +
-      count(n(plan.dcas), "DCA", "DCAs") +
-      count(n(plan.mute_groups), "mute group", "mute groups") +
-      count((plan.unassigned_inputs || []).length, "input left unassigned", "inputs left unassigned") +
-      "</p>";
+    return h("p", { class: "facts", id: "plan-facts" },
+      count(strips.length, "channel", "channels", stereo ? `${stereo} stereo` : ""),
+      aux.length ? count(aux.length, "aux", "aux") : null,
+      count(n(plan.busses), "bus", "busses"),
+      count(n(plan.outputs), "output", "outputs"),
+      count(n(plan.dcas), "DCA", "DCAs"),
+      count(n(plan.mute_groups), "mute group", "mute groups"),
+      count((plan.unassigned_inputs || []).length, "input left unassigned", "inputs left unassigned"));
   }
 
   // The model's notes and the build details go
@@ -1858,7 +1947,7 @@
     const showNotes = allNotes.filter((n) => !isDetailNote(n));
     const meta = plan.meta || {};
     const log = renderBuildLog(meta.build_log);
-    if (!allNotes.length && !log) return "";
+    if (!allNotes.length && !log) return null;
     const bits = [];
     // Who wrote each note: a capture's choices, and a step 04
     // Save's, are not the model's.
@@ -1873,35 +1962,34 @@
       bits.push(`${detailNotes.length} line${detailNotes.length === 1 ? "" : "s"} on how the reply was read`);
     }
     if (log) bits.push("the build log");
-    let html = '<details class="fold-details" id="plan-notes-details">' +
-      `<summary>Details<span class="meta"> · ${esc(bits.join(" · "))}</span></summary>`;
-    [["Notes from the model", fromModel]].concat(byAuthor.map(([words, notes]) =>
-      ["Notes " + words, notes])).forEach(([label, notes]) => {
-      if (!notes.length) return;
-      html += `<p class="sub-label">${esc(label)}</p><ul class="setup-notes">` +
-        notes.map((n) => `<li>${esc(noteLine(n))}</li>`).join("") + "</ul>";
-    });
-    if (detailNotes.length) {
-      html += '<p class="sub-label">Build details <span class="meta">how the reply was read, for debugging</span></p>' +
-        '<ul class="setup-notes">' +
-        detailNotes.map((n) => `<li>${esc(n.text || "")}</li>`).join("") + "</ul>";
-    }
-    return html + log + "</details>";
+    const lists = [["Notes from the model", fromModel]].concat(byAuthor.map(([words, notes]) =>
+      ["Notes " + words, notes])).filter(([, notes]) => notes.length).map(([label, notes]) => [
+      h("p", { class: "sub-label" }, label),
+      h("ul", { class: "setup-notes" }, notes.map((n) => h("li", null, noteLine(n))))]);
+    return h("details", { class: "fold-details", id: "plan-notes-details" },
+      h("summary", null, "Details", h("span", { class: "meta" }, ` · ${bits.join(" · ")}`)),
+      lists,
+      detailNotes.length ? [
+        h("p", { class: "sub-label" }, "Build details ",
+          h("span", { class: "meta" }, "how the reply was read, for debugging")),
+        h("ul", { class: "setup-notes" }, detailNotes.map((n) => h("li", null, n.text || "")))] : null,
+      log);
   }
 
   function renderBuildOutput(plan, where) {
     const meta = plan.meta || {};
     const source = document.getElementById("plan-source");
-    if (source) source.innerHTML = sourceLine(plan, where);
+    if (source) source.replaceChildren(frag(sourceLine(plan, where)));
     const verify = document.getElementById("plan-verify-line");
-    if (verify) verify.innerHTML = verifyLine(meta);
+    if (verify) verify.replaceChildren(frag(verifyLine(meta)));
     const body = document.getElementById("plan-output");
     if (!body) return;
-    let html = factsLine(plan);
-    if (plan.unassigned_inputs && plan.unassigned_inputs.length) {
-      html += `<p class="body-line meta">Left unassigned: ${esc(plan.unassigned_inputs.map(unassignedLine).join(", "))}</p>`;
-    }
-    body.innerHTML = html + detailsFold(plan);
+    body.replaceChildren(frag(factsLine(plan),
+      plan.unassigned_inputs && plan.unassigned_inputs.length
+        ? h("p", { class: "body-line meta" },
+            `Left unassigned: ${plan.unassigned_inputs.map(unassignedLine).join(", ")}`)
+        : null,
+      detailsFold(plan)));
   }
 
   // ---- What this rebuild changed ----------------------------
@@ -1954,18 +2042,6 @@
     return marks;
   }
 
-  function changeChip(id) {
-    const strip = changeMarks[id];
-    if (!strip) return "";
-    const unasked = strip.severity === "WARNING";
-    const kind = String(strip.kind || "changed");
-    // A state tag: yellow when nobody asked
-    // for it, neutral when the edit did.
-    return `<span class="state chg-state${unasked ? " is-warn" : ""}" title="${esc(
-      (unasked ? "Not asked for: " : "Since the last build: ") + (strip.summary || kind) +
-      (strip.reason ? " -- " + strip.reason : ""))}">${esc(kind.charAt(0).toUpperCase() + kind.slice(1))}</span>`;
-  }
-
   function changeRowClass(id) {
     const strip = changeMarks[id];
     if (!strip) return "";
@@ -1979,7 +2055,7 @@
     if (!box) return;
     const changes = changesOf(plan);
     box.hidden = !changes;
-    if (!changes) { box.innerHTML = ""; return; }
+    if (!changes) { box.replaceChildren(); return; }
     const counts = changes.counts || {};
     const strips = changes.strips;
     const unasked = Number(counts.unasked) || 0;
@@ -1988,38 +2064,32 @@
     const aside = strips.length
       ? `${strips.length} strip${strips.length === 1 ? "" : "s"}: ${parts.join(", ")}`
       : "nothing changed";
-    let html = '<summary class="section-head"><h3>Changed since the last build</h3>' +
-      (unasked ? `<span class="sev sev-warning">${unasked} not asked for</span>` : "") +
-      `<span class="push meta">${esc(aside)}</span></summary>`;
-    if (!strips.length) {
-      html += `<p class="body-line meta">Every strip matches <code>${esc(changes.against || "plan.previous.json")}</code>.</p>`;
-    } else {
-      html += '<ul class="chg-list">';
-      strips.forEach((strip) => {
-        const unaskedOne = strip.severity === "WARNING";
-        const id = changeRowId(plan, strip);
-        const name = id
-          ? `<a href="#${esc(id)}" class="chg-link" data-row="${esc(id)}">${esc(strip.label)}</a>`
-          : `<b>${esc(strip.label)}</b>`;
-        html += "<li>" +
-          `<span class="sev ${unaskedOne ? "sev-warning" : "sev-info"}">${unaskedOne ? "Warning" : "Info"}</span>` +
-          `<span>${name}: ${esc(arrows(strip.summary || strip.kind))}` +
-          (unaskedOne
-            ? `<br><span class="meta">Nothing in the input list or the conventions about it changed -- ` +
-              "the model rewrote it. The plan may still be right; check it.</span>"
-            : (strip.reason ? ` <span class="meta">-- ${esc(strip.reason)}</span>` : "")) +
-          "</span></li>";
-      });
-      html += "</ul>";
-    }
-    (changes.notes || []).forEach((note) => {
-      html += `<p class="chg-basis">${esc(note.charAt(0).toUpperCase() + note.slice(1))}.</p>`;
+    const items = strips.map((strip) => {
+      const unaskedOne = strip.severity === "WARNING";
+      const id = changeRowId(plan, strip);
+      const name = id ? h("a", { href: "#" + id, class: "chg-link", "data-row": id }, strip.label)
+        : h("b", null, strip.label);
+      return h("li", null,
+        h("span", { class: `sev ${unaskedOne ? "sev-warning" : "sev-info"}` }, unaskedOne ? "Warning" : "Info"),
+        h("span", null, name, ": ", arrows(strip.summary || strip.kind),
+          unaskedOne
+            ? [h("br"), h("span", { class: "meta" }, "Nothing in the input list or the conventions about it " +
+                "changed -- the model rewrote it. The plan may still be right; check it.")]
+            : (strip.reason ? [" ", h("span", { class: "meta" }, `-- ${strip.reason}`)] : null)));
     });
     // Open when something was not asked for; folded otherwise. Set once
     // per plan, so a redraw (an edit in step 02) keeps the viewer's fold.
     const key = (plan.meta && plan.meta.generated_at) || "";
     const keepOpen = changesShownFor === key ? box.open : unasked > 0;
-    box.innerHTML = html;
+    box.replaceChildren(frag([
+      h("summary", { class: "section-head" }, h("h3", null, "Changed since the last build"),
+        unasked ? h("span", { class: "sev sev-warning" }, `${unasked} not asked for`) : null,
+        h("span", { class: "push meta" }, aside)),
+      strips.length ? h("ul", { class: "chg-list" }, items)
+        : h("p", { class: "body-line meta" }, "Every strip matches ",
+            h("code", null, changes.against || "plan.previous.json"), "."),
+      (changes.notes || []).map((note) => h("p", { class: "chg-basis" },
+        `${note.charAt(0).toUpperCase() + note.slice(1)}.`))]));
     box.open = keepOpen;
     changesShownFor = key;
     box.querySelectorAll(".chg-link").forEach((a) => {
@@ -2033,8 +2103,8 @@
   // ---- the tables, as blocks -------------------------------------------
 
   function blockHead(title, note, extra) {
-    return `<div class="block-head"><h2>${esc(title)}</h2>` +
-      (note ? `<span class="notation">${esc(note)}</span>` : "") + (extra || "") + "</div>";
+    return h("div", { class: "block-head" }, h("h2", null, title),
+      note ? h("span", { class: "notation" }, note) : null, extra);
   }
 
   function renderPlan(container, plan, display, busDisplay, outputDisplay) {
@@ -2064,21 +2134,24 @@
     // The table's how-to-read-it note is pop-up help, the
     // same `.help-pop` as every other block of instructions on Build;
     // shell.js's delegated handler opens it.
-    const help = '<span class="help-pop"><button type="button" class="help-btn" ' +
-      'aria-label="Help: reading the channel table" aria-expanded="false" ' +
-      'aria-controls="help-plan-table">?</button>' +
-      '<span class="help-popover" id="help-plan-table" role="note" hidden>' +
-      "Ch is the channel the plan puts the input on, in the color it sets. The other columns are " +
-      "the input list's own, every one editable: a blank cell's gray text is what the plan has there. " +
-      "ST marks a stereo channel, on the first of its two input rows. ADDED, CHANGED or MOVED marks a " +
-      "strip this build changed against the plan it replaced. The Findings column counts each row's " +
-      "findings in the Findings panel; click a badge to find them there. Expand a row for its model, " +
-      "preset and notes, and the plan's HPF / color / sends / where the name is actually written / " +
-      "provenance.</span></span>";
-    let html = blockHead("Channels", chNote, help) +
-      '<section class="panel box plan-table-section" id="plan-channels-block">' +
-      '<div id="plan-input-toolbar-slot"></div>' +
-      channelTable(plan, display || []) + "</section>";
+    const help = h("span", { class: "help-pop" },
+      h("button", { type: "button", class: "help-btn", "aria-label": "Help: reading the channel table",
+                    "aria-expanded": "false", "aria-controls": "help-plan-table" }, "?"),
+      h("span", { class: "help-popover", id: "help-plan-table", role: "note", hidden: true },
+        "Ch is the channel the plan puts the input on, in the color it sets. The other columns are " +
+        "the input list's own, every one editable: a blank cell's gray text is what the plan has there. " +
+        "ST marks a stereo channel, on the first of its two input rows. ADDED, CHANGED or MOVED marks a " +
+        "strip this build changed against the plan it replaced. The Findings column counts each row's " +
+        "findings in the Findings panel; click a badge to find them there. Expand a row for its model, " +
+        "preset and notes, and the plan's HPF / color / sends / where the name is actually written / " +
+        "provenance."));
+    // Built as elements: a block's head, then its box.
+    const spacer = () => h("span", { class: "block-head-spacer" });
+    const section = (id, ...inner) => h("section", { class: "panel box plan-table-section", id: id }, inner);
+    const empty = (words) => h("div", { class: "sheet-note setup-dim" }, words);
+    const blocks = [blockHead("Channels", chNote, help),
+      section("plan-channels-block", h("div", { id: "plan-input-toolbar-slot" }),
+        channelTable(plan, display || []))];
 
     // Busses and Mains and Matrix: the bus sheet. Editable where the Channels are --
     // the open show's own plan.json -- and Save sits on the first of the
@@ -2099,10 +2172,11 @@
       const st = busNames.filter((n) => busses[n] && busses[n].mono === false).length;
       const note = [String(Math.max(busNames.length, sheetBusRows))].concat(mono ? [`${mono} mono`] : [])
         .concat(st ? [`${st} stereo`] : []).join(" · ") + sheetFile;
-      html += blockHead("Busses", note, `<span class="block-head-spacer"></span>${busControls(true)}`) +
-        '<section class="panel box plan-table-section" id="plan-busses-block">' + busNoteBox() +
-        (busNames.length || sheetBusRows ? busTable(busses, busDisplay || {})
-          : '<div class="sheet-note setup-dim">No bus yet. Add a bus to start one.</div>') + "</section>";
+      blocks.push(blockHead("Busses", note, [spacer(), busControls()]),
+        section("plan-busses-block", busNoteBox(),
+          busNames.length || sheetBusRows ? busTable(busses, busDisplay || {})
+            : empty("No bus yet. Add a bus to start one."),
+          addButton(busSheet.editable, "data-bus-add", "Add a bus")));
       controlsShown = true;
     }
     if (outputNames.length || sheetOutputRows) {
@@ -2113,12 +2187,11 @@
       });
       const note = [String(outputNames.length)]
         .concat(Object.keys(kinds).map((k) => `${kinds[k]} ${k}`)).join(" · ") + sheetFile;
-      html += blockHead("Mains and Matrix", note,
-        controlsShown ? "" : `<span class="block-head-spacer"></span>${busControls()}`) +
-        '<section class="panel box plan-table-section" id="plan-outputs-block">' +
-        (controlsShown ? `<div class="sheet-note">${esc(busSheet.editable ? BUS_NOTE
-          : "Read-only: " + busReadOnlyWhy())}</div>` : busNoteBox()) +
-        outputTable(outputs, outputDisplay || {}) + "</section>";
+      blocks.push(blockHead("Mains and Matrix", note, controlsShown ? null : [spacer(), busControls()]),
+        section("plan-outputs-block",
+          controlsShown ? h("div", { class: "sheet-note" }, busSheet.editable ? BUS_NOTE
+            : "Read-only: " + busReadOnlyWhy()) : busNoteBox(),
+          outputTable(outputs, outputDisplay || {})));
     }
     // Outputs: outputs.csv. Every patched output socket; a show
     // with no outputs.csv shows the plan's, and a Save writes the file.
@@ -2126,27 +2199,31 @@
     if (outSheet.rows.length || outSheet.editable) {
       const n = outSheet.rows.length;
       const lines = outRuns().length;
-      html += blockHead("Outputs",
-        `${n} socket${n === 1 ? "" : "s"} · ${lines} line${lines === 1 ? "" : "s"}` +
-        `${outSheet.editable ? " · outputs.csv" : ""}`,
-        `<span class="block-head-spacer"></span>${outControls()}`) +
-        '<section class="panel box plan-table-section" id="plan-sockets-block">' + outNoteBox() +
-        (n ? outputsTable() : '<div class="sheet-note setup-dim">No output socket is patched. Add a ' +
-          "socket to send a split, a recording feed or a bus to one.</div>") + "</section>";
+      const monitors = outSheet.rows.filter((r) => outMonitor(r.output) !== null).length;
+      const sockets = n - monitors;
+      blocks.push(blockHead("Outputs",
+        `${sockets} socket${sockets === 1 ? "" : "s"}` +
+        (monitors ? ` · ${monitors} monitor${monitors === 1 ? "" : "s"}` : "") +
+        ` · ${lines} line${lines === 1 ? "" : "s"}` +
+        `${outSheet.editable ? " · outputs.csv" : ""}`, [spacer(), outControls()]),
+        section("plan-sockets-block", outNoteBox(),
+          n ? outputsTable() : empty("No output socket is patched. Add a socket to send a split, a " +
+            "recording feed or a bus to one."),
+          addButton(outSheet.editable, "data-out-add", "Add a socket")));
     }
     // User signals and patches: user.csv. Shown once the show
     // has a slot in use, or can have one added here.
     userSheet.editable = planIsBundlesHere();
     if (userSheet.rows.length || userSheet.editable) {
       const n = userSheet.rows.length;
-      html += blockHead("User signals and patches",
-        `${n} slot${n === 1 ? "" : "s"}${userSheet.editable ? " · user.csv" : ""}`,
-        `<span class="block-head-spacer"></span>${userControls()}`) +
-        '<section class="panel box plan-table-section" id="plan-user-block">' + userNoteBox() +
-        (n ? userTable(plan) : '<div class="sheet-note setup-dim">No USR slot in use. Add a slot to ' +
-          "define a processed feed or a user patch.</div>") + "</section>";
+      blocks.push(blockHead("User signals and patches",
+        `${n} slot${n === 1 ? "" : "s"}${userSheet.editable ? " · user.csv" : ""}`, [spacer(), userControls()]),
+        section("plan-user-block", userNoteBox(),
+          n ? userTable(plan) : empty("No USR slot in use. Add a slot to define a processed feed or a " +
+            "user patch."),
+          addButton(userSheet.editable, "data-user-add", "Add a slot")));
     }
-    container.innerHTML = html;
+    container.replaceChildren(frag(blocks));
     const slot = document.getElementById("plan-input-toolbar-slot");
     if (toolbar && slot) slot.appendChild(toolbar);
     restoreOpenRows();
@@ -2240,7 +2317,7 @@
 
   function seedConsoleModel() {
     const stated = current && current.plan && current.plan.meta && current.plan.meta.console_model;
-    if (stated && !modelSelect.value && modelSelect.querySelector('option[value="' + stated + '"]')) {
+    if (stated && !modelSelect.value && modelSelect.querySelector('option[value="' + CSS.escape(stated) + '"]')) {
       modelSelect.value = stated;
       modelNote.textContent = "Chosen from the plan on screen (meta.console_model) -- "
         + "change it if this desk is a different WING.";
@@ -2290,6 +2367,16 @@
     badge.title = planIsStale() ? staleReasons().join(" ") : "";
     hint.textContent = bundle ? bundle.name + "/plan.json" : "no show bundle open";
     hint.title = (current && current.path) || "";
+    // A show that has a plan rebuilds it. On a captured show
+    // Save, Patch and Keep are the main actions, so Rebuild Plan steps back
+    // to a secondary button, and asks before it runs (`buildAsking`).
+    const captured = isCapturedPlan();
+    runBtn.textContent = current ? "Rebuild Plan" : "Build plan";
+    // While rows wait to be built, Build Changes is the block's one primary
+    // button, and Rebuild Plan steps back too.
+    const changesLead = !!(current && (changesState.rows || []).length);
+    runBtn.classList.toggle("btn-primary", !captured && !changesLead);
+    runBtn.classList.toggle("btn-secondary", captured || changesLead);
     const noModel = buildModelWhy();
     runBtn.disabled = run.state === "running" || !bundle || !!bundle.demo || SP.isStale()
       || !!noModel;
@@ -2377,7 +2464,7 @@
       }
     }
     if (rebuild) {
-      rebuild.textContent = stalePlan ? "Rebuild plan" : "Rebuild to record it";
+      rebuild.textContent = stalePlan ? "Rebuild Plan" : "Rebuild to record it";
       rebuild.disabled = running || !SP.bundle() || SP.isStale() || !!buildModelWhy();
       rebuild.title = buildModelWhy();
     }
@@ -2407,6 +2494,268 @@
     renderApplyDifference();
   }
 
+  // ---- Build Changes ----------------------------------------
+  // The third compile beside Save and Rebuild Plan: the conventions applied,
+  // with the model, to the rows a Save placed or edited and no build has
+  // worked (`GET /api/build/changes`). The preview runs as a build does, on
+  // the build's own runner -- its progress and Stop are the run panel above
+  // -- and comes back as four parts, or a refusal. Keep writes plan.json and
+  // the sheet cells that follow; Apply the difference writes the desk after.
+  // Whether the engineer closed the standing preview (it stays the server's
+  // until the next one), and what the last Keep said.
+  let changesDismissed = false;
+  let changesKept = null;
+
+  async function loadBuildChanges() {
+    try {
+      const r = await fetch("/api/build/changes");
+      if (r.ok) changesState = await r.json();
+    } catch (e) {
+      /* the cards wait for it */
+    }
+    renderCompile();
+    paintSavedRows();
+  }
+
+  function compileShown() {
+    return !!(current && current.plan && planIsBundlesHere());
+  }
+
+  function plural(n, one, many) {
+    return n + " " + (n === 1 ? one : (many || one + "s"));
+  }
+
+  function renderCompile() {
+    const section = el("sec-compile");
+    if (!section) return;
+    section.hidden = !compileShown();
+    if (section.hidden) return;
+    const rows = changesState.rows || [];
+    const running = run.state === "running";
+    const preview = changesState.preview && !changesDismissed ? changesState.preview : null;
+    el("bc-card").classList.toggle("is-lead", rows.length > 0);
+    el("bc-btn").classList.toggle("btn-primary", rows.length > 0);
+    el("bc-btn").classList.toggle("btn-secondary", !rows.length);
+    // Rebuild Plan here is Options' own button, locked the same way.
+    const rebuildCard = el("bc-rebuild-btn");
+    rebuildCard.disabled = runBtn.disabled;
+    rebuildCard.title = runBtn.disabled ? (el("run-build-lock").textContent || runBtn.title) : "";
+    const button = el("bc-btn");
+    button.replaceChildren("Build Changes",
+      h("span", { class: "count" }, rows.length ? plural(rows.length, "row") : "nothing to build"));
+    button.disabled = !rows.length || running || SP.isStale() || !changesState.model_ready
+      || !!(preview && !preview.refused);
+    button.title = !rows.length ? "No row is saved, not built."
+      : !changesState.model_ready ? (changesState.model_why || "No model is set up.")
+        : running ? "A build is running." : "Build the rows saved, not built.";
+    const pending = el("bc-pending");
+    pending.hidden = !rows.length;
+    if (rows.length) {
+      const bySheet = {};
+      rows.forEach((r) => { (bySheet[r.sheet] = bySheet[r.sheet] || []).push(r); });
+      const parts = [h("span", { class: "state is-warn" }, plural(rows.length, "row") + " saved, not built")];
+      Object.keys(bySheet).forEach((sheet, i) => {
+        parts.push(i ? " · " : " ", h("b", null, sheet), " ",
+          bySheet[sheet].map((r) => r.label + (r.edited && r.edited.length
+            ? ` (${r.edited.join(", ")} edited)` : "")).join(", "));
+      });
+      parts.push(". ", h("button", { type: "button", class: "link-btn", "data-bc-show": true },
+        "Show in the tables"));
+      if (isCapturedPlan()) {
+        // The mockup's captured show: Build Changes leaves the plan as the desk
+        // had it everywhere else; Rebuild Plan would not.
+        parts.push(h("span", { class: "meta" }, " This plan was read from the desk: Build Changes " +
+          "keeps it so, and only these rows and what they spill into change. Rebuild Plan asks first."));
+      }
+      pending.replaceChildren(...parts);
+    }
+    renderChangesPreview(preview);
+  }
+
+  function bcStep(n, title, tag, ...body) {
+    return h("div", { class: "bc-step" },
+      h("div", { class: "bc-step-head" }, h("span", { class: "bc-step-n" }, String(n)),
+        h("h4", null, title), tag), body);
+  }
+
+  function bcLines(items) {
+    return h("ul", { class: "bc-lines" }, items);
+  }
+
+  function renderChangesPreview(preview) {
+    const box = el("bc-preview");
+    const kept = changesKept;
+    box.hidden = !preview && !kept;
+    if (box.hidden) { box.replaceChildren(); return; }
+    if (!preview) {
+      // Kept: what it wrote, and the way back or on to the desk.
+      box.replaceChildren(
+        h("div", { class: "bc-head" }, h("h3", null, "Build Changes"),
+          h("span", { class: "state is-ok" }, "Kept")),
+        h("p", { class: "bc-done", role: "status" }, kept.message),
+        h("div", { class: "bc-way-back" },
+          h("span", null, "Back out puts the plan from before this Build Changes back (",
+            h("code", null, "plan.previous.json"), ")."),
+          h("span", { class: "bc-actions" },
+            h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-bc-back-out": true },
+              "Back out"),
+            h("button", { type: "button", class: "btn btn-primary btn-sm", "data-bc-apply": true },
+              "Apply the difference →"))));
+      return;
+    }
+    const refused = !!preview.refused;
+    const rows = preview.rows || [];
+    const added = preview.added || [];
+    const spill = preview.spillover || [];
+    const notes = (preview.notes || []).filter((n) => !/^(conventions|instructions):/.test(n));
+    const head = h("div", { class: "bc-head" }, h("h3", null, "Build Changes"),
+      refused ? h("span", { class: "state is-err" }, "Refused · nothing written")
+        : h("span", { class: "state" }, "Preview · writes nothing yet"),
+      h("span", { class: "push meta" }, "reads the plan, the sheets, your conventions and " +
+        "instructions.md · no desk needed"));
+    const parts = [head,
+      bcStep(1, "From the sheets: " + plural(rows.length, "row") + " saved, not built", null,
+        bcLines(rows.map((r) => h("li", null, h("span", { class: "bc-what" }, r.label), " ",
+          h("span", { class: "meta" }, `${r.sheet}: ${r.says}`))))),
+      bcStep(2, "What your conventions add to them",
+        notes.length ? h("span", { class: "state" }, plural(notes.length, "note")) : null,
+        bcLines(added.length ? added.map((g) => h("li", null,
+          h("span", { class: "bc-what" }, g.labels.join(", ")), " ",
+          h("span", { class: "bc-new" }, g.values.join("; "))))
+          : [h("li", null, h("span", { class: "meta" }, "Nothing: the conventions add nothing to these rows."))]),
+        notes.length ? h("details", { class: "bc-notes" }, h("summary", null, "Why, in the model's and the code's words"),
+          bcLines(notes.map((n) => h("li", { class: "bc-quote" }, n)))) : null),
+      bcStep(3, "Spillover: what changes outside those rows",
+        refused ? h("span", { class: "state is-err" }, "Refused")
+          : h("span", { class: "state is-info" }, plural(spill.length, "object") + " · nothing moves"),
+        spill.length ? bcLines(spill.map((s) => h("li", null, h("span", { class: "bc-what" }, s.label), " ",
+          h("span", { class: "bc-new" }, s.text)))) : null,
+        refused
+          ? h("div", { class: "bc-refusal", role: "alert" },
+            h("p", null, h("b", null, "Refused: nothing is written. "), (preview.refusals || []).join(" ")),
+            (preview.ways_out || []).map((w) => h("p", null, w)))
+          : h("p", { class: "meta" }, "No strip is renumbered, no socket changes, and no row you did " +
+            "not save is rebuilt."))];
+    if (refused) {
+      parts.push(h("div", { class: "bc-actions" },
+        h("button", { type: "button", class: "btn btn-secondary", "data-bc-close": true }, "Close"),
+        h("span", { class: "meta" }, "Nothing was written. Fill the cell the refusal names, or use Rebuild Plan.")));
+    } else {
+      const sheets = preview.sheets || {};
+      const sheetLines = Object.keys(sheets).flatMap((s) => sheets[s].map((line) =>
+        h("div", null, h("code", null, s), " ", line)));
+      const pf = preview.preflight || {};
+      const cells = Object.values(sheets).reduce((n, l) => n + l.length, 0);
+      parts.push(bcStep(4, "What it writes", null, h("div", { class: "bc-writes" },
+        h("span", { class: "bc-k" }, "plan.json"), h("span", null, (preview.plan || []).join("; ") || "nothing"),
+        h("span", { class: "bc-k" }, "the sheets"),
+        h("span", null, sheetLines.length ? sheetLines : "no cell changes",
+          (preview.plan_only || []).length
+            ? h("div", { class: "meta" }, `A blank cell stays blank: ${plural(preview.plan_only.length, "value")} ` +
+              "go into plan.json only, and a rebuild decides them again.") : null),
+        h("span", { class: "bc-k" }, "the desk"),
+        h("span", null, "Nothing. Afterwards, ", h("b", null, "Apply the difference"),
+          " writes it, after Apply's own preview."),
+        h("span", { class: "bc-k" }, "findings"),
+        h("span", null, "Pre-flight: ",
+          h("span", { class: `state ${pf.error ? "is-err" : pf.warning ? "is-warn" : "is-ok"}` },
+            `${plural(pf.error || 0, "error")} · ${plural(pf.warning || 0, "warning")}`),
+          " ", h("span", { class: "state" }, plural(pf.info || 0, "note"))))),
+        h("div", { class: "bc-actions" },
+          h("button", { type: "button", class: "btn btn-primary", "data-bc-keep": true,
+                        disabled: SP.isStale() }, "Keep in plan.json"),
+          h("button", { type: "button", class: "btn btn-secondary", "data-bc-cancel": true }, "Cancel")),
+        h("p", { class: "meta" }, `Keep writes plan.json${cells ? ` and ${plural(cells, "sheet cell")}` : ""}, ` +
+          "and keeps the plan it replaces as ", h("code", null, "plan.previous.json"),
+          ". Nothing is written to the desk."));
+    }
+    box.replaceChildren(...parts);
+  }
+
+  function bcMessage(text) {
+    const line = el("bc-message");
+    line.textContent = text || "";
+    line.hidden = !text;
+  }
+
+  async function startBuildChanges() {
+    bcMessage("");
+    changesKept = null;
+    changesDismissed = false;
+    let data;
+    try {
+      const r = await fetch("/api/build/changes/preview", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_bundle: SP.bundle() ? SP.bundle().directory : null }),
+      });
+      data = await r.json();
+      if (!r.ok) { bcMessage(data.error || "Build Changes did not start."); return; }
+    } catch (e) {
+      bcMessage(String(e));
+      return;
+    }
+    changesState.preview = null;
+    run = data;
+    renderRun();
+    renderCompile();
+    if (!pollTimer) poll();
+  }
+
+  async function keepBuildChanges() {
+    const preview = changesState.preview;
+    if (!preview || !preview.id) return;
+    bcMessage("");
+    let data;
+    try {
+      const r = await fetch("/api/build/changes/keep", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: preview.id,
+                               expected_bundle: SP.bundle() ? SP.bundle().directory : null }),
+      });
+      data = await r.json();
+      if (!r.ok) { bcMessage(data.error || "Nothing was kept."); return; }
+    } catch (e) {
+      bcMessage(String(e));
+      return;
+    }
+    changesKept = { message: `Built ${plural(preview.rows.length, "row")} into plan.json: ` +
+      `${(data.written || []).join(" and ")} written. ` + (data.stale_reason
+        ? `The ${data.stale_reason}.` : "The plan is current; its findings are in Findings.") };
+    changesState = Object.assign(changesState, { rows: data.rows || [], preview: null });
+    // plan.json and the sheets changed: step 04 reads them again, Apply's
+    // pre-flight too, as after a Keep this in the show.
+    if (SP.sheetsChanged) await SP.sheetsChanged();
+    else await fetchPlan();
+    renderCompile();
+  }
+
+  el("sec-compile").addEventListener("click", (ev) => {
+    const t = ev.target;
+    if (t.closest("#bc-btn")) { startBuildChanges(); return; }
+    if (t.closest("#bc-rebuild-btn")) { rebuild(); return; }
+    if (t.closest("[data-bc-keep]")) { keepBuildChanges(); return; }
+    if (t.closest("[data-bc-cancel]") || t.closest("[data-bc-close]")) {
+      changesDismissed = true;
+      renderCompile();
+      return;
+    }
+    if (t.closest("[data-bc-back-out]")) { el("plan-back-out-btn").click(); return; }
+    if (t.closest("[data-bc-apply]")) { if (SP.applyTheDifference) SP.applyTheDifference(); return; }
+    if (t.closest("[data-bc-show]")) {
+      const first = [...savedRowIds][0];
+      if (first && SP_ && SP_.jumpTo) SP_.jumpTo({ mode: "build", target: "#" + first });
+    }
+  });
+
+  // The rows saved, not built, in the tables: tinted, and tagged in their
+  // Findings cell (`paintFindingBadges` keeps the tag through its redraws).
+  function paintSavedRows() {
+    const plan = current && current.plan;
+    savedRowIds = new Set(plan ? (changesState.rows || []).map((r) => changeRowId(plan, r))
+      .filter(Boolean) : []);
+    paintFindingBadges();
+  }
+
   // ---- Apply the difference ----------------------------------------------
   // After a rebuild that changed something, a line in Build output with the
   // shortcut to Apply: Full build chosen and the preview already run, so the
@@ -2416,6 +2765,7 @@
   // for the bundle's own plan while it is current: a stale plan is rebuilt
   // first, and a plan opened from somewhere else is not what Apply writes.
   function renderApplyDifference() {
+    renderBackOut();
     const box = el("plan-apply-diff");
     if (!box) return;
     const f = freshness();
@@ -2433,6 +2783,63 @@
     if (SP.applyTheDifference) SP.applyTheDifference();
   });
 
+  // ---- Back out ---------------------------------------------
+  // plan.previous.json is the plan the last Save, Keep or build replaced.
+  // Back out puts it back, one step, and leaves the sheets as they are. The
+  // first press says what it will do; the second does it. Build Changes
+  //  writes plan.json through `plan_history.write_plan` too, so
+  // this is its way back with no more here.
+  // `done`: backed out, until the build payload says plan.previous.json is
+  // gone (it is fetched again after the page's plan).
+  let backOut = { armed: false, said: "", had: false, done: false };
+  const BACK_OUT_LINE = "plan.previous.json holds the plan the last Save, Keep or build replaced.";
+
+  function renderBackOut() {
+    const box = el("plan-back-out");
+    if (!box) return;
+    const sources = SP.buildSources ? SP.buildSources() : null;
+    const previous = !!(sources && sources.plan_previous);
+    if (backOut.done && !previous) backOut.done = false;
+    const has = previous && !backOut.done && run.state !== "running";
+    // A new Save or Keep gave it something to back out to again: what the
+    // last Back out said is old news.
+    if (has && !backOut.had) backOut.said = "";
+    backOut.had = has;
+    box.hidden = !has && !backOut.said;
+    if (box.hidden) return;
+    const button = el("plan-back-out-btn");
+    button.hidden = !has;
+    button.textContent = backOut.armed ? "Back out: yes" : "Back out";
+    el("plan-back-out-text").textContent = backOut.said ||
+      (backOut.armed
+        ? "Back out puts that plan back as plan.json, and the plan now in plan.json is not " +
+          "kept. The sheets stay as they are. Press again to back out."
+        : BACK_OUT_LINE);
+  }
+
+  el("plan-back-out-btn").addEventListener("click", async () => {
+    if (!backOut.armed) {
+      backOut = { armed: true, said: "", had: backOut.had, done: false };
+      renderBackOut();
+      return;
+    }
+    backOut = { armed: false, said: "", had: true, done: false };
+    try {
+      const r = await fetch("/api/build/plan/back-out", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        // The show this page shows: refused if the server has another.
+        body: JSON.stringify({ expected_bundle: SP.bundle() ? SP.bundle().directory : null }),
+      });
+      const data = await r.json();
+      backOut.said = r.ok ? data.message : (data.error || "Nothing was backed out.");
+      backOut.done = r.ok;
+    } catch (e) {
+      backOut.said = String(e);
+    }
+    if (SP.sheetsChanged) await SP.sheetsChanged();
+    renderBackOut();
+  });
+
   // Rebuild is Build plan, from wherever the Stale badge is: the same
   // `POST /api/build/run`, with the model and critic choice step 04 holds.
   function rebuild() {
@@ -2442,18 +2849,35 @@
   }
 
   // A captured show's plan was read from the desk, and a
-  // build replaces it: Build plan asks first, with Cancel focused. A built
-  // plan builds at once, as before.
+  // build replaces it: Rebuild Plan asks first, with Cancel focused, naming
+  // by strip what only the plan holds and the rebuild discards (`rebuild_discards` in the Build payload) and that the next full Apply
+  // resets the desk. A built plan rebuilds at once, as before: its facts
+  // come from the conventions, and a rebuild derives them again.
   const capturedBuild = el("captured-build-dialog");
   function isCapturedPlan() {
     const meta = (current && current.plan && current.plan.meta) || {};
     return meta.made_from === "desk" || meta.made_from === "snap";
+  }
+  function renderDiscards() {
+    const sources = SP.buildSources ? SP.buildSources() : null;
+    const lines = (sources && sources.rebuild_discards) || [];
+    const list = el("captured-build-discards");
+    const head = el("captured-build-discards-head");
+    if (!list || !head) return;
+    list.textContent = "";
+    lines.forEach((line) => {
+      const li = document.createElement("li");
+      li.textContent = line;
+      list.appendChild(li);
+    });
+    list.hidden = head.hidden = !lines.length;
   }
   function buildAsking() {
     if (!isCapturedPlan() || !capturedBuild || typeof capturedBuild.showModal !== "function") {
       startBuild();
       return;
     }
+    renderDiscards();
     capturedBuild.showModal();
     el("captured-build-cancel").focus();
   }
@@ -2500,7 +2924,7 @@
     if (badge) badge.hidden = !dirty;
     const save = el("plan-input-save-btn");
     if (save) {
-      save.disabled = !dirty || SP.isStale() || inputRefusals.length > 0;
+      save.disabled = !dirty || SP.isStale() || inputRefusals.length > 0 || SP.inputEditor.saving();
       save.title = inputRefusals.length
         ? `Save is locked: ${inputRefusals.length} cell(s) cannot work on the desk -- see the list above the table.`
         : "Save input.csv";
@@ -2553,9 +2977,9 @@
     const slot = el("plan-input-refusals");
     if (slot) {
       slot.hidden = !inputRefusals.length;
-      slot.innerHTML = inputRefusals.length
-        ? "<strong>Save is locked:</strong> " + inputRefusals.map((r) => `<div>${esc(r.text)}</div>`).join("")
-        : "";
+      slot.replaceChildren(...(inputRefusals.length
+        ? [h("strong", null, "Save is locked:"), " ", ...inputRefusals.map((r) => h("div", null, r.text))]
+        : []));
     }
     document.querySelectorAll("#plan-channels-table tr.row-refused").forEach((tr) => tr.classList.remove("row-refused"));
     document.querySelectorAll("#plan-channels-table .is-refused").forEach((n) => n.classList.remove("is-refused"));
@@ -2631,7 +3055,7 @@
       busSheet.rows.push(row);
     }
     const values = { bus: row.values.bus || label, name: REMOVED };
-    BUS_ROW_COLS.concat(BUS_DETAIL_COLS.map(([col]) => col)).forEach((col) => {
+    BUS_ROW_COLS.concat(busDetailCols()).forEach((col) => {
       if (col !== "name" && col !== "outputs") values[col] = "";
     });
     if ("outputs" in row.original) values.outputs = "";
@@ -2667,8 +3091,9 @@
     busSheet.dirty = true;
     busSheet.note = "";
     redrawTables();
-    const box = el("plan-render") && el("plan-render").querySelector(
-      `[data-bus-row="${CSS.escape(label)}"][data-bus-col="name"]`);
+    const box = document.querySelector(
+      `#plan-render [data-bus-row="${CSS.escape(label)}"][data-bus-col="name"], ` +
+      `#desk-sheets-render [data-bus-row="${CSS.escape(label)}"][data-bus-col="name"]`);
     if (box) box.focus();
     scheduleBusCheck();
   }
@@ -2678,7 +3103,7 @@
     document.querySelectorAll("[data-bus-discard]").forEach((n) => { n.hidden = !busSheet.dirty; });
     document.querySelectorAll("[data-bus-save]").forEach((n) => {
       n.hidden = !(busSheet.dirty || busSheet.behind);
-      n.disabled = busSheet.refusals.length > 0 || SP.isStale();
+      n.disabled = busSheet.refusals.length > 0 || !!busSheet.saving || SP.isStale();
     });
   }
 
@@ -2707,7 +3132,62 @@
     return m ? { Bus: 0, Main: 1, Matrix: 2 }[m[1]] * 1000 + Number(m[2]) : 9000;
   }
 
-  async function saveBusSheet() {
+  function savedNote(data, typedSince) {
+    return (data.message || "Saved.") + (typedSince ? " What you typed since is not saved yet." : "");
+  }
+
+  // One Save at a time (audit L128): its button is disabled until the
+  // server answers, so a double-click sends one request, not a second that
+  // the file's changed hash refuses; and what was typed while it was out is
+  // laid back on the sheet the server returned, still unsaved.
+  async function oneSaveAtATime(sheet, paint, save) {
+    if (sheet.saving) return;
+    sheet.saving = true;
+    paint();
+    try {
+      await save();
+    } finally {
+      sheet.saving = false;
+      paint();
+    }
+  }
+
+  const saveBusSheet = () => oneSaveAtATime(busSheet, paintBusControls, saveBusSheetNow);
+  const saveOutputsSheet = () => oneSaveAtATime(outSheet, paintOutControls, saveOutputsSheetNow);
+  const saveUserSheet = () => oneSaveAtATime(userSheet, paintUserControls, saveUserSheetNow);
+
+  // What was typed while a Save was out, laid on the sheet the Save
+  // returned: only the cells changed since it was sent, since the Save may
+  // have rewritten others (a renamed bus, in every row that names it).
+  function typedCells(row, sentValues, typedValues) {
+    Object.keys(Object.assign({}, sentValues, typedValues)).forEach((c) => {
+      if ((typedValues[c] || "") !== (sentValues[c] || "")) row[c] = typedValues[c];
+    });
+  }
+
+  // The bus sheet's rows are matched by label; a bus added while the Save
+  // was out is added again.
+  function keepTypedBusRows(sent, typed) {
+    typed.forEach((was) => {
+      const row = busRow(was.label);
+      if (row) typedCells(row.values, sent.get(was.label) || {}, was.values);
+      else if (was.added) busSheet.rows.push(Object.assign({}, was, { values: Object.assign({}, was.values) }));
+    });
+    busSheet.dirty = busDirty();
+  }
+
+  // The outputs and user sheets: a row as typed is the row sent in its
+  // place, found in the returned sheet by its key (the Save may reorder the
+  // file); a row added while the Save was out is added again.
+  function keepTypedRows(rows, key, sent, typed) {
+    typed.forEach((was, i) => {
+      if (i >= sent.length) { rows.push(Object.assign({}, was)); return; }
+      const row = rows.find((r) => (r[key] || "") === (sent[i][key] || ""));
+      if (row) typedCells(row, sent[i], was);
+    });
+  }
+
+  async function saveBusSheetNow() {
     if (!(busSheet.dirty || busSheet.behind) || busSheet.refusals.length) return;
     if (!(await SP.checkServer())) {
       busSheet.note = "Nothing was saved: this page is out of date -- see the banner.";
@@ -2717,13 +3197,17 @@
     }
     let data;
     let ok = false;
+    const sent = busSaveRows();
+    const sentValues = new Map(busSheet.rows.map((r) => [r.label, Object.assign({}, r.values)]));
     try {
       const r = await fetch("/api/build/bus-sheet/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           expected_sha256: (busSheet.source && busSheet.source.sha256) || "",
           expected_bundle: SP.bundle() ? SP.bundle().directory : null,
-          rows: busSaveRows(),
+          rows: sent,
+          // The records this page read, as the input list's Save.
+          record_count: ((busSheet.source && busSheet.source.records) || []).length,
         }),
       });
       data = await r.json();
@@ -2739,8 +3223,10 @@
       redrawTables();
       return;
     }
+    const typed = JSON.stringify(busSaveRows()) !== JSON.stringify(sent) ? busSheet.rows : null;
     loadBusSheetPayload(data);
-    busSheet.note = data.message || "Saved.";
+    if (typed) keepTypedBusRows(sentValues, typed);
+    busSheet.note = savedNote(data, busSheet.dirty && typed);
     busSheet.noteKind = "ok";
     if (SP.refreshBuild) SP.refreshBuild();
     // plan.json changed: step 04 draws it again, and Apply re-reads its
@@ -2776,7 +3262,7 @@
 
   function outDirty() {
     if (outSheet.rows.length !== outSheet.original.length) return true;
-    return outSheet.rows.some((r, i) => OUT_COLS.some((c) => outRowEdited(i, c)));
+    return outSheet.rows.some((r, i) => outSheet.columns.some((c) => outRowEdited(i, c)));
   }
 
   function paintOutControls() {
@@ -2785,7 +3271,7 @@
     document.querySelectorAll("[data-out-discard]").forEach((n) => { n.hidden = !outSheet.dirty; });
     document.querySelectorAll("[data-out-save]").forEach((n) => {
       n.hidden = !unsaved;
-      n.disabled = outSheet.refusals.length > 0 || SP.isStale();
+      n.disabled = outSheet.refusals.length > 0 || !!outSheet.saving || SP.isStale();
     });
   }
 
@@ -2820,7 +3306,16 @@
   }
 
   function toggleOutRun(key) {
-    outSheet.open[key] = !outSheet.open[key];
+    // A piece of a run an edit cut is open while the run it
+    // came from is: closing it closes both.
+    const run = outRuns().find((r) => ((outSheet.original[r[0]] || {}).output || "") === key);
+    const parent = run && run.parent;
+    if (outSheet.open[key] || (parent && outSheet.open[parent])) {
+      outSheet.open[key] = false;
+      if (parent) outSheet.open[parent] = false;
+    } else {
+      outSheet.open[key] = true;
+    }
     redrawTables();
   }
 
@@ -2858,12 +3353,13 @@
     outSheet.original.push({});
     outSheet.dirty = true;
     redrawTables();
-    const box = el("plan-render") && el("plan-render").querySelector(
-      `[data-out-row="${outSheet.rows.length - 1}"][data-out-col="output"]`);
+    const box = document.querySelector(
+      `#plan-render [data-out-row="${outSheet.rows.length - 1}"][data-out-col="output"], ` +
+      `#desk-sheets-render [data-out-row="${outSheet.rows.length - 1}"][data-out-col="output"]`);
     if (box) box.focus();
   }
 
-  async function saveOutputsSheet() {
+  async function saveOutputsSheetNow() {
     if (outSheet.refusals.length) return;
     if (!(await SP.checkServer())) {
       outSheet.note = "Nothing was saved: this page is out of date -- see the banner.";
@@ -2873,13 +3369,14 @@
     }
     let data;
     let ok = false;
+    const sent = JSON.stringify(outSheet.rows);
     try {
       const r = await fetch("/api/build/outputs-sheet/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           expected_sha256: (outSheet.source && outSheet.source.sha256) || "",
           expected_bundle: SP.bundle() ? SP.bundle().directory : null,
-          rows: outSheet.rows,
+          rows: JSON.parse(sent),
         }),
       });
       data = await r.json();
@@ -2895,8 +3392,13 @@
       redrawTables();
       return;
     }
+    const typed = JSON.stringify(outSheet.rows) !== sent ? outSheet.rows : null;
     loadOutputsSheetPayload(data);
-    outSheet.note = data.message || "Saved.";
+    if (typed) {
+      keepTypedRows(outSheet.rows, "output", JSON.parse(sent), typed);
+      outSheet.dirty = outDirty();
+    }
+    outSheet.note = savedNote(data, outSheet.dirty && typed);
     outSheet.noteKind = "ok";
     // busses.csv's Outputs cells may have followed: read it again.
     if (!busSheet.dirty) await loadBusSheet();
@@ -2933,7 +3435,7 @@
 
   function userDirty() {
     if (userSheet.rows.length !== userSheet.original.length) return true;
-    return userSheet.rows.some((r, i) => USER_COLS.some((c) => userRowEdited(i, c)));
+    return userSheet.rows.some((r, i) => userSheet.columns.some((c) => userRowEdited(i, c)));
   }
 
   function paintUserControls() {
@@ -2941,7 +3443,7 @@
     document.querySelectorAll("[data-user-discard]").forEach((n) => { n.hidden = !userSheet.dirty; });
     document.querySelectorAll("[data-user-save]").forEach((n) => {
       n.hidden = !(userSheet.dirty || userSheet.behind);
-      n.disabled = userSheet.refusals.length > 0 || SP.isStale();
+      n.disabled = userSheet.refusals.length > 0 || !!userSheet.saving || SP.isStale();
     });
   }
 
@@ -3023,7 +3525,7 @@
     if (box) box.focus();
   }
 
-  async function saveUserSheet() {
+  async function saveUserSheetNow() {
     if (!(userSheet.dirty || userSheet.behind) || userSheet.refusals.length) return;
     if (!(await SP.checkServer())) {
       userSheet.note = "Nothing was saved: this page is out of date -- see the banner.";
@@ -3033,13 +3535,14 @@
     }
     let data;
     let ok = false;
+    const sent = JSON.stringify(userSheet.rows);
     try {
       const r = await fetch("/api/build/user-sheet/save", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           expected_sha256: (userSheet.source && userSheet.source.sha256) || "",
           expected_bundle: SP.bundle() ? SP.bundle().directory : null,
-          rows: userSheet.rows,
+          rows: JSON.parse(sent),
         }),
       });
       data = await r.json();
@@ -3055,8 +3558,13 @@
       redrawTables();
       return;
     }
+    const typed = JSON.stringify(userSheet.rows) !== sent ? userSheet.rows : null;
     loadUserSheetPayload(data);
-    userSheet.note = data.message || "Saved.";
+    if (typed) {
+      keepTypedRows(userSheet.rows, "slot", JSON.parse(sent), typed);
+      userSheet.dirty = userDirty();
+    }
+    userSheet.note = savedNote(data, userSheet.dirty && typed);
     userSheet.noteKind = "ok";
     if (SP.refreshBuild) SP.refreshBuild();
     if (SP.planBuilt) SP.planBuilt();
@@ -3073,8 +3581,95 @@
     redrawTables();
   }
 
+  // ---- Desk sheets: busses.csv and outputs.csv before there is a plan -----
+  //
+  // A new show has no plan, and step 04's tables are drawn from one, so
+  // neither sheet could be started. Here each is a card with New file
+  // (`POST /api/build/<sheet>/new`: the columns and no rows, never over a
+  // file that is there); once it exists the card is the same editable table
+  // the built plan has, with the same Add row, Save and Discard. A Save
+  // with no plan writes the sheet only, and says so; a build lays it on.
+  function deskSheetsOpen() {
+    const b = SP.bundle();
+    return !!(b && !b.demo && !(current && current.plan));
+  }
+
+  async function newDeskSheet(sheet) {
+    const buttons = document.querySelectorAll("[data-new-sheet]");
+    buttons.forEach((b) => { b.disabled = true; });
+    let data;
+    let ok = false;
+    try {
+      const r = await fetch(`/api/build/${sheet}/new`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ expected_bundle: SP.bundle() ? SP.bundle().directory : null }),
+      });
+      data = await r.json();
+      ok = r.ok;
+    } catch (e) {
+      data = { error: String(e) };
+    }
+    const sheetState = sheet === "bus-sheet" ? busSheet : outSheet;
+    if (!ok) {
+      if (data.stale === "bundle") SP.markStale(data.error);
+      sheetState.note = data.error || "couldn't create the file";
+      sheetState.noteKind = "error";
+      renderDeskSheets();
+      return;
+    }
+    if (sheet === "bus-sheet") loadBusSheetPayload(data); else loadOutputsSheetPayload(data);
+    sheetState.note = data.message || "";
+    sheetState.noteKind = "ok";
+    if (SP.refreshBuild) SP.refreshBuild();
+    renderDeskSheets();
+    const first = document.querySelector(sheet === "bus-sheet" ? "[data-bus-add]" : "[data-out-add]");
+    if (first) first.focus();
+  }
+
+  function renderDeskSheets() {
+    const host = el("desk-sheets");
+    const out = el("desk-sheets-render");
+    if (!host || !out) return;
+    const open = deskSheetsOpen();
+    host.hidden = !open;
+    if (!open) { out.replaceChildren(); return; }
+    busSheet.editable = true;
+    outSheet.editable = true;
+    const busPresent = !!(busSheet.source && busSheet.source.present);
+    const outPresent = !!(outSheet.source && outSheet.source.present);
+    const notStarted = (title, file, blurb, key, sheetState) => h("div", { class: "desk-sheet-card",
+      id: `desk-sheet-${key}` },
+      h("div", { class: "desk-sheet-head" }, h("h3", null, title),
+        h("span", { class: "state" }, "Not started")),
+      h("p", { class: "sheet-note" }, h("code", null, file), ": " + blurb),
+      sheetState.note ? h("div", { class: `save-note is-${sheetState.noteKind || "ok"}`, role: "status" },
+        sheetState.note) : null,
+      h("button", { type: "button", class: "btn btn-secondary btn-sm", "data-new-sheet": key }, "New file"));
+    const spacer = () => h("span", { class: "block-head-spacer" });
+    const parts = [];
+    parts.push(busPresent
+      ? h("div", { class: "desk-sheet-card", id: "desk-sheet-bus-sheet" },
+          blockHead("Busses", `${busSheet.rows.length} row${busSheet.rows.length === 1 ? "" : "s"} · busses.csv`,
+            [spacer(), busControls()]),
+          h("section", { class: "plan-table-section", id: "desk-busses-block" },
+            busNoteBox(), busTable({}, {}), addButton(true, "data-bus-add", "Add a bus")))
+      : notStarted("Busses", "busses.csv", "one row per bus, Main or Matrix: what it is for, what feeds it, " +
+          "where it goes.", "bus-sheet", busSheet));
+    parts.push(outPresent
+      ? h("div", { class: "desk-sheet-card", id: "desk-sheet-outputs-sheet" },
+          blockHead("Outputs", `${outSheet.rows.length} row${outSheet.rows.length === 1 ? "" : "s"} · outputs.csv`,
+            [spacer(), outControls()]),
+          h("section", { class: "plan-table-section", id: "desk-sockets-block" },
+            outNoteBox(), outputsTable(), addButton(true, "data-out-add", "Add a socket")))
+      : notStarted("Outputs", "outputs.csv", "one row per output socket the desk patches: the socket, " +
+          "and its source in the desk's own words.", "outputs-sheet", outSheet));
+    out.replaceChildren(frag(parts));
+    paintFindingBadges();
+  }
+
   function redrawTables() {
-    if (!current || !current.plan) return;
+    const planned = !!(current && current.plan);
+    if (!planned && !deskSheetsOpen()) return;
     // A redraw while a cell is being typed in (a check came back) puts the
     // cursor back where it was.
     const active = document.activeElement;
@@ -3091,9 +3686,13 @@
     const scrollX = window.scrollX;
     const scrollY = window.scrollY;
     try {
-      renderPlan(el("plan-render"), current.plan, current.channel_display,
-        current.bus_display, current.output_display);
-      renderInputToolbar();
+      if (planned) {
+        renderPlan(el("plan-render"), current.plan, current.channel_display,
+          current.bus_display, current.output_display);
+        renderInputToolbar();
+      } else {
+        renderDeskSheets();
+      }
     } catch (e) {
       console.error("Build step 04: failed to redraw the plan", e);
     }
@@ -3105,7 +3704,7 @@
         : keep.busCol
           ? `[data-bus-row="${CSS.escape(keep.bus)}"][data-bus-col="${CSS.escape(keep.busCol)}"]`
           : `[data-input-key="${CSS.escape(keep.key || "")}"][data-input-col="${CSS.escape(keep.col)}"]`;
-      const again = el("plan-render").querySelector(selector);
+      const again = el(planned ? "plan-render" : "desk-sheets-render").querySelector(selector);
       if (again) {
         again.focus({ preventScroll: true });
         try { if (keep.start != null) again.setSelectionRange(keep.start, keep.end); } catch (e) { /* a select */ }
@@ -3125,9 +3724,11 @@
       const changes = el("sec-changes");
       if (changes) changes.hidden = true;
       if (!holdPlanFindings) publishPlanFindings([]);
+      renderDeskSheets();
       renderPlanTile();
       return;
     }
+    el("desk-sheets").hidden = true;
     try {
       renderPlan(el("plan-render"), current.plan, current.channel_display,
         current.bus_display, current.output_display);
@@ -3291,7 +3892,7 @@
 
   function clearFindingsForBuild() {
     holdPlanFindings = true;
-    SP.setFindings([]);
+    SP.clearFindings();
     if (SP.showBundleMessage) SP.showBundleMessage("");
   }
 
@@ -3342,7 +3943,12 @@
     if (building) building.hidden = run.state !== "running";
     const empty = el("plan-empty");
     if (empty && run.state === "running") empty.hidden = true;
-    const label = labels[run.state] || ["Idle", "state-notset"];
+    // A Build Changes that refused is not a failure: it said why, and wrote
+    // nothing, which is what it is for.
+    const refusedChanges = (run.command || [])[1] === "build-changes" && run.state === "failed"
+      && changesState.preview && changesState.preview.refused;
+    const label = refusedChanges ? ["Refused", "state-missing"]
+      : (labels[run.state] || ["Idle", "state-notset"]);
     badge.textContent = label[0];
     badge.className = "state-badge " + label[1];
     let elapsed = run.elapsed_s;
@@ -3350,6 +3956,8 @@
     el("run-elapsed").textContent = elapsed != null ? Math.round(elapsed) + " s" : "";
     el("run-exit").textContent = run.exit_code != null ? "exit " + run.exit_code : "";
     el("run-last-command").textContent = (run.command || []).join(" ");
+    const runLabel = document.querySelector("#run-panel .run-label");
+    if (runLabel) runLabel.textContent = (run.command || [])[1] === "build-changes" ? "Build Changes" : "Build";
     // Stop: offered while the build runs; "Stopping…" once asked, until
     // the run lands in `stopped`.
     const running = run.state === "running";
@@ -3373,6 +3981,7 @@
       + (lines ? " (" + (lines === 1 ? "1 line" : fmtCount(lines) + " lines") + ")" : "");
     renderProgress();
     renderPlanTile();
+    renderCompile();
   }
 
   // ---- the live readout: which model call, how long, how much ----------
@@ -3544,7 +4153,7 @@
   const SECTION_WORDS = {
     channels: "Channels", busses: "Busses", dcas: "DCAs",
     mute_groups: "Mute groups", outputs: "Mains and Matrix",
-    category_colors: "Colours",
+    category_colors: "Colors",
     findings: "Findings", conditions: "Watch conditions",
   };
   const FIELD_WORDS = {
@@ -3659,6 +4268,7 @@
     if (!userSheet.dirty) await loadUserSheet();
     if (!outSheet.dirty) await loadOutputsSheet();
     renderCurrentPlan();
+    loadBuildChanges();
   }
 
   async function poll() {
@@ -3678,6 +4288,12 @@
       return;
     }
     pollTimer = null;
+    if (wasRunning && (run.command || [])[1] === "build-changes") {
+      // Build Changes wrote nothing: its preview is the page's to show.
+      await loadBuildChanges();
+      renderRun();
+      return;
+    }
     publishRunFindings(run.findings);
     if (wasRunning) {
       const before = planStamp(current);
@@ -3764,6 +4380,7 @@
   }
 
   bindTableEvents(el("plan-render"));
+  bindTableEvents(el("desk-sheets-render"));
   // The dock changed (a rebuild, a pre-flight, a tick): recount the rows.
   if (SP.onFindingsChange) {
     SP.onFindingsChange(paintFindingBadges);
@@ -3913,8 +4530,21 @@
   SP.onModeChange((mode) => {
     if (mode !== "build" && fromWatchLine) fromWatchLine.hidden = true;
   });
+  // Keeping a change in the show (Apply's "Keep this in the show") wrote
+  // plan.json and the sheets: step 04 reads them again, as after a Save.
+  SP.sheetsChanged = async () => {
+    await Promise.all([loadBusSheet(), loadUserSheet(), loadOutputsSheet()]);
+    if (SP.refreshBuild) SP.refreshBuild();
+    if (SP.planBuilt) SP.planBuilt();
+    else await fetchPlan();
+  };
   Promise.all([loadBusSheet(), loadUserSheet(), loadOutputsSheet()]).then(() => {
-    if (current && current.plan) redrawTables();
+    // With no plan too: the Desk sheets cards were drawn before the sheets
+    // arrived, and a show that already has busses.csv or outputs.csv shows
+    // them as tables, not as "Not started". redrawTables draws nothing when
+    // there is neither a plan nor a show that can have these cards.
+    redrawTables();
+    loadBuildChanges();
   });
   commandPreview();
   renderRun();

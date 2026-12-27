@@ -309,7 +309,7 @@ def test_a_bus_set_up_as_the_plan_says_raises_nothing():
 
 def test_a_mono_bus_reading_stereo_is_a_warning():
     [finding] = bus_width_findings(_widths(wedge=0), WIDTH_PLAN)
-    assert (finding.rule_id, finding.severity) == ("CV020", Severity.WARNING)
+    assert (finding.rule_id, finding.severity) == ("CV020", Severity.INFO)
     assert finding.message == (
         'BUS 3 "Wedge": the plan has this bus mono; the desk has it stereo, so an output patched '
         "to its left side carries only the left of the mix and anything panned right is lost.")

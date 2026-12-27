@@ -70,5 +70,5 @@ def test_the_preview_of_the_reset_writes_nothing_and_counts_what_it_would():
     result = apply_plan(tiny(("ch", 1, "Kick")), desk, dry_run=True, full_apply=True,
                         initialize=True, init_model="wing-compact")
     assert desk.values == before
-    assert [w for w in result.warnings if w.startswith("INFO reset to initialized")]
+    assert [w for w in result.warnings if w.startswith("NOTE reset to initialized")]
     assert init.DESCRIPTION in " ".join(r.description for r in result.writes)

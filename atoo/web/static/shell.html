@@ -183,17 +183,23 @@
 
 </div>
 
-<!-- Build plan on a captured show: the plan was
-     read from the desk, and a build replaces it, so it asks
-     first. Cancel or Esc does nothing; focus starts on Cancel. Outside
-     every step panel, so it shows from any of them. -->
-<dialog class="note-dialog" id="captured-build-dialog" aria-labelledby="captured-build-title">
+<!-- Rebuild Plan on a captured show: the
+     plan was read from the desk, and a rebuild replaces it, so it asks
+     first, naming by strip what only the plan holds and the rebuild
+     discards (`rebuild_discards`, from the Build payload), and that the
+     next full Apply resets the desk. Cancel or Esc does nothing; focus
+     starts on Cancel. Outside every step panel, so it shows from any of
+     them. -->
+<dialog class="note-dialog rebuild-dialog" id="captured-build-dialog" aria-labelledby="captured-build-title">
   <form method="dialog" class="note-dialog-form">
-    <h2 class="note-dialog-title" id="captured-build-title">Build a new plan?</h2>
-    <p class="note-dialog-hint" id="captured-build-text">This plan was read from the desk. Build plan replaces it with a new plan from your conventions, using a model; your sheet edits still win.</p>
+    <h2 class="note-dialog-title" id="captured-build-title">Rebuild this captured plan?</h2>
+    <p class="note-dialog-hint" id="captured-build-text">This plan was read from the desk. Rebuild Plan builds a new one from your sheets and conventions, with a model: only what they state survives. On this show, Save, Build Changes, Patch and Keep change the plan without a rebuild.</p>
+    <p class="note-dialog-hint" id="captured-build-discards-head" hidden>It discards what only the plan holds, as the desk had it:</p>
+    <ul class="note-dialog-hint rebuild-discards" id="captured-build-discards" hidden></ul>
+    <p class="note-dialog-hint" id="captured-build-reset">The rebuilt plan is a built plan: its next full Apply resets the desk to initialized and sets all of it. The plan it replaces is kept as plan.previous.json, and Back out puts it back.</p>
     <div class="note-dialog-buttons">
       <button type="button" class="btn btn-secondary btn-sm" id="captured-build-cancel">Cancel</button>
-      <button type="button" class="btn btn-primary btn-sm" id="captured-build-continue">Continue</button>
+      <button type="button" class="btn btn-primary btn-sm" id="captured-build-continue">Rebuild Plan</button>
     </div>
   </form>
 </dialog>
@@ -348,6 +354,10 @@
               </div>
               <div class="pipe-stop-actions">
                 <button type="button" class="btn btn-quiet" id="change-input-list">Change file</button>
+                <!-- Shown only when a bundle is open and has no input.csv:
+                     creates one with its columns and no rows, never over one
+                     that is there. -->
+                <button type="button" class="btn btn-quiet" id="new-input-list" title="Create an input.csv with its columns and no rows, to type the list in" hidden>New file</button>
               </div>
               <!-- Change file opens the file browser. An input list chosen
                    from outside the open bundle is COPIED into it as
@@ -406,7 +416,7 @@
                 <span class="state" id="status-plan-badge" hidden>Plan</span>
                 <!-- A stale plan has no badge of its own here (the tile's
                      says Stale), so Rebuild takes the counts' line. -->
-                <button type="button" class="btn btn-primary btn-sm pipe-rebuild-btn" id="status-rebuild-btn" hidden>Rebuild plan</button>
+                <button type="button" class="btn btn-primary btn-sm pipe-rebuild-btn" id="status-rebuild-btn" hidden>Rebuild Plan</button>
               </div>
               <div class="pipe-stop-actions">
                 <!-- Like every other tile's: opens a
@@ -559,7 +569,7 @@
                       Step 04 shows these same rows beside the plan: an edit made there is
                       an edit made here, unsaved until Save.
                       <strong>Order</strong> is the band's own number for each input; it does
-                      not set the desk channel. <strong>Skip</strong> keeps a row in the file
+                      not set the desk channel. A <code>-</code> there keeps a row in the file
                       and leaves it out of the next build. Drag a row by its handle, or move
                       it with &#9650; &#9660; or Alt+&uarr;/&darr;; <strong>+</strong> inserts
                       a blank row below.
@@ -574,6 +584,7 @@
                 <div class="section-head input-head" id="input-head">
                   <div class="panel-toolbar-spacer"></div>
                   <button type="button" class="btn btn-quiet" id="input-source-toggle-btn">View source</button>
+                  <button type="button" class="btn btn-quiet" id="input-print-btn" title="A printable page of the input list, one row per input" disabled>Print</button>
                   <span class="state is-warn" id="input-dirty-badge" hidden>Unsaved changes</span>
                   <span class="lock-reason" id="input-lock-reason" hidden>the Demo show is read-only</span>
                   <button type="button" class="btn btn-secondary btn-sm" id="input-discard-btn" disabled hidden>Discard changes</button>
@@ -588,18 +599,19 @@
                     <thead>
                       <tr>
                         <th class="col-move"><span class="visually-hidden">Move</span></th>
-                        <th class="col-order" title="The band's own input number (their IEM split or stage-box order) -- it does not set the desk channel. Skip leaves the row out of the next build; it stays in input.csv.">Order</th>
+                        <th class="col-order" title="The band's own input number (their IEM split or stage-box order) -- it does not set the desk channel. '-' leaves the row out of the next build; it stays in input.csv.">Order</th>
                         <th class="col-channel" title="The desk channel: 1-40 or Aux 1-8. Empty, the conventions place it.">Channel</th>
+                        <th class="col-sock">Patch</th>
                         <th>Name</th>
                         <th>Category</th>
                         <th>Type</th>
                         <th>Model</th>
                         <th class="col-phantom">Phantom</th>
+                        <th class="col-preset" title="A preset from Atoo's preset library. It wins over the conventions and instructions, as a stated patch does.">Preset</th>
                         <th>DCA</th>
                         <th>Mute group</th>
-                        <th class="col-preset" title="A preset from Atoo's preset library. It wins over the conventions and instructions, as a stated patch does.">Preset</th>
                         <th class="col-notes">Notes</th>
-                        <th class="col-sock">Patch</th>
+                        <th class="col-stagebox" title="Your own label for the stage-box input, such as A 1 or Pink 12. Atoo carries it as written and never reads it as a socket: Patch is the socket.">Stagebox</th>
                         <th class="col-remove"><span class="visually-hidden">Insert or remove</span></th>
                       </tr>
                     </thead>
@@ -633,6 +645,9 @@
                 <p class="panel-note preset-library-note" id="input-preset-note" hidden></p>
                 <datalist id="input-category-options"></datalist>
                 <p class="empty" id="input-empty" hidden></p>
+                <div class="step-empty-action" id="input-create-row" hidden>
+                  <button type="button" class="btn btn-secondary btn-sm" id="input-create-btn">Create input.csv</button>
+                </div>
                 <pre id="input-source" class="conv-source-pre" hidden></pre>
                 <div class="panel-toolbar" id="input-edit-toolbar" style="margin-bottom:0;" hidden>
                   <button type="button" class="btn btn-secondary btn-sm" id="input-add-row">+ Add row</button>
@@ -778,7 +793,7 @@
                       <span class="run-build-actions">
                         <button type="button" class="btn btn-primary" id="run-build-btn">Build plan</button>
                         <span class="help-pop">
-                          <button type="button" class="help-btn" aria-label="Help: what Build plan runs and writes"
+                          <button type="button" class="help-btn" aria-label="Help: what Build plan and Rebuild Plan run and write"
                                   aria-expanded="false" aria-controls="help-run-build">?</button>
                           <span class="help-popover" id="help-run-build" role="note" hidden>
                             Runs <code id="run-command">atoo build</code> &mdash; the command, not a copy
@@ -788,6 +803,9 @@
                             model (<code>ATOO_AI_PROVIDER</code>) and can take minutes. The critic is a
                             second model pass in a reviewer role &mdash; its findings are advice, never
                             enforced; only the deterministic verifier gates anything. Both land in the dock.
+                            Once the show has a plan the button is <strong>Rebuild Plan</strong>: the plan
+                            is built again from scratch, only what the sheets and the conventions state
+                            survives, and the plan it replaces is kept as <code>plan.previous.json</code>.
                           </span>
                         </span>
                         <span class="lock-reason" id="run-build-lock" hidden></span>
@@ -859,9 +877,53 @@
                   </div>
                 </details>
 
+                <!-- The three ways the sheets compile into the plan --
+                     Save (each table's own button), Build Changes and Rebuild Plan
+                     -- the rows a Save left saved, not built, and Build Changes'
+                     preview. Drawn by setup.js's renderCompile. -->
+                <div class="section" id="sec-compile" hidden>
+                  <div class="section-head"><h3>Compile</h3></div>
+                  <div class="compiles">
+                    <div class="compile">
+                      <h4>Save <span class="state is-ok">No model</span></h4>
+                      <p>Each table's own button. Lays the cells you changed onto the plan, at once,
+                        and touches nothing else. A row it places or edits is marked
+                        <em>saved, not built</em>.</p>
+                    </div>
+                    <div class="compile" id="bc-card">
+                      <h4>Build Changes <span class="state is-info">Model</span></h4>
+                      <p>Applies your conventions and <code>instructions.md</code> to the rows marked
+                        <em>saved, not built</em>, and to nothing else. Shows every change first.</p>
+                      <button type="button" class="btn btn-secondary" id="bc-btn">Build Changes</button>
+                    </div>
+                    <div class="compile">
+                      <h4>Rebuild Plan <span class="state is-info">Model</span></h4>
+                      <p>Builds the plan again from scratch: only what the sheets and the conventions
+                        state survives.</p>
+                      <button type="button" class="btn btn-secondary" id="bc-rebuild-btn">Rebuild Plan</button>
+                    </div>
+                  </div>
+                  <p class="bc-pending" id="bc-pending" hidden></p>
+                  <p class="panel-message" id="bc-message" role="alert" hidden></p>
+                  <div class="bc-preview" id="bc-preview" hidden></div>
+                </div>
+
                 <!-- No plan yet: the block is Options and this line. -->
                 <div class="section" id="plan-empty">
                   <p class="empty">No plan yet. Build one above, or open a <code>plan.json</code> with the tile's Change file.</p>
+                </div>
+
+                <!-- No plan yet, in a show you can type into: the two desk
+                     sheets that otherwise only appear once a plan exists.
+                     Each starts as a card with New file, then becomes the
+                     same editable table the built plan has. Drawn by
+                     setup.js's renderDeskSheets. -->
+                <div class="desk-sheets" id="desk-sheets" hidden>
+                  <div class="block-head"><h2>Desk sheets</h2><span class="notation">optional &middot; busses.csv and outputs.csv</span></div>
+                  <div class="panel box">
+                    <p class="sheet-note">Say what you already know about the busses and the outputs. A build lays these on: <strong>a filled cell wins over your conventions</strong>, and anything left blank is decided by them. You can skip both, and build from the input list alone.</p>
+                    <div class="desk-sheets-render" id="desk-sheets-render"></div>
+                  </div>
                 </div>
 
                 <!-- Build output: the file, when, which WING, the plan it
@@ -884,7 +946,7 @@
                       <strong id="plan-stale-title">This plan is stale.</strong>
                       <ul id="plan-stale-list"></ul>
                     </div>
-                    <button type="button" class="btn btn-secondary btn-sm" id="plan-rebuild-btn">Rebuild plan</button>
+                    <button type="button" class="btn btn-secondary btn-sm" id="plan-rebuild-btn">Rebuild Plan</button>
                   </div>
                   <!-- After a rebuild that changed something: the shortcut to
                        Apply with Full build chosen and the preview already
@@ -894,6 +956,13 @@
                   <div class="plan-apply-diff" id="plan-apply-diff" role="status" hidden>
                     <span class="plan-apply-diff-text" id="plan-apply-diff-text"></span>
                     <button type="button" class="btn btn-secondary btn-sm" id="plan-apply-diff-btn">Apply the difference</button>
+                  </div>
+                  <!-- The way back from the last Save, Keep or
+                       build -- plan.previous.json, one step. Drawn by
+                       setup.js's renderBackOut from `plan_previous`. -->
+                  <div class="plan-back-out" id="plan-back-out" role="status" hidden>
+                    <span class="plan-back-out-text" id="plan-back-out-text"></span>
+                    <button type="button" class="btn btn-secondary btn-sm" id="plan-back-out-btn">Back out</button>
                   </div>
                   <div id="plan-output"></div>
                 </div>
@@ -1024,6 +1093,7 @@
               </div>
               <p class="apply-step-line apply-preflight-line">
                 <span class="state" id="apply-preflight-badge">Not run</span>
+                <span class="meta" id="apply-preflight-when"></span>
                 <span class="findings-summary" id="apply-preflight-summary" hidden></span>
               </p>
               <p class="empty" id="apply-preflight-empty" hidden></p>
@@ -1073,6 +1143,13 @@
                 <textarea id="patch-change-text" rows="3" autocomplete="off" spellcheck="true"
                           aria-label="The change, in your own words"
                           placeholder="trumpet, sax and trombone on A 21-23, in the Horns DCA, sent to MON2"></textarea>
+                <!-- The change's own button: it previews what was
+                     typed here, and its result fills step 2's box. Step 2 has
+                     no Preview of its own in Patch mode. -->
+                <div class="apply-run-row" id="patch-run-row">
+                  <button type="button" class="btn btn-primary" id="patch-run-btn" aria-describedby="patch-run-reason">Preview the change</button>
+                  <span class="lock-reason" id="patch-run-reason" hidden></span>
+                </div>
                 <p class="apply-info" id="patch-model-note" hidden></p>
               </div>
               </div>
@@ -1143,11 +1220,11 @@
                   <blockquote class="patch-change-text" id="patch-change-quote"></blockquote>
                 </div>
                 <ul class="amend-strip-notes" id="amend-strip-notes"></ul>
-                <div class="section-head amend-will-head"><h3>Will be written</h3></div>
+                <div class="section-head amend-will-head"><h3 id="amend-will-title">Will be written</h3></div>
                 <p class="apply-summary-line" id="amend-delta-headline"></p>
                 <div class="amend-changes" id="amend-changes"></div>
                 <div class="amend-edits" id="amend-edits" hidden>
-                  <span class="apply-warnings-label">These change something already running &mdash; only the fields the change names, old &rarr; new</span>
+                  <span class="apply-warnings-label" id="amend-edits-label">These change something already running &mdash; only the fields the change names, old &rarr; new</span>
                   <ul id="amend-edits-list"></ul>
                 </div>
                 <div class="amend-releases" id="amend-releases" hidden>
@@ -1162,6 +1239,13 @@
                   <ul class="amend-preflight-notes" id="amend-preflight-notes"></ul>
                 </div>
                 <p class="apply-dim" id="amend-targets-line"></p>
+                <!-- Keep this in the show, from a standing Patch preview: the
+                     change into plan.json and the sheets, previewed file by
+                     file in the panel (below, moved here). Never the desk. -->
+                <div class="apply-run-row keep-row" id="keep-preview-row" hidden>
+                  <button type="button" class="btn btn-secondary btn-sm" id="keep-preview-btn">Keep this in the show</button>
+                  <span class="panel-note">Puts the change into plan.json and the sheets. Writes nothing to the desk.</span>
+                </div>
                 <details class="conv-card" id="amend-withheld">
                   <summary><span class="chevron">&#9656;</span><span class="conv-heading">Everything else on the desk is left alone</span><span class="conv-summary-text" id="amend-withheld-count"></span></summary>
                   <div class="conv-card-body">
@@ -1246,12 +1330,17 @@
               <div class="section-head"><h3>Write</h3></div>
               <div class="apply-run-row">
                 <button type="button" class="btn btn-danger" id="apply-run-btn" disabled aria-describedby="apply-disabled-reason">Write to console</button>
+                <button type="button" class="btn btn-secondary apply-stop-btn" id="apply-stop-btn" hidden>Stop writing</button>
                 <span class="lock-reason" id="apply-disabled-reason" hidden></span>
               </div>
               <p class="apply-bypass" id="apply-bypass-note" hidden></p>
               <div class="apply-write-result" id="apply-write-result" hidden>
                 <p class="apply-write-line" id="apply-write-line"></p>
                 <p class="apply-write-sub" id="apply-write-sub"></p>
+              </div>
+              <div class="apply-run-row keep-row" id="keep-written-row" hidden>
+                <button type="button" class="btn btn-secondary btn-sm" id="keep-written-btn">Keep this in the show</button>
+                <span class="panel-note">The change is on the desk only. This puts it into plan.json and the sheets.</span>
               </div>
               <div class="apply-result-slot" id="apply-write-slot"></div>
               <div class="apply-log-slot" id="apply-log-slot-3"></div>
@@ -1269,6 +1358,7 @@
               </div>
               <div class="apply-run-row">
                 <button type="button" class="btn btn-danger" id="undo-run-btn" disabled aria-describedby="undo-locked">Undo newest write</button>
+                <button type="button" class="btn btn-secondary apply-stop-btn" id="undo-stop-btn" hidden>Stop undoing</button>
                 <span class="lock-reason" id="undo-locked" hidden></span>
               </div>
               <div class="undo-sum" id="undo-sum" hidden>
@@ -1346,17 +1436,19 @@
             </div>
             <div class="empty" id="journal-stack-empty" hidden></div>
             <p class="panel-note" id="journal-stack-desk"></p>
-            <!-- "Keep this in the show": a change's text
-                 into instructions.md and its new inputs into input.csv. It
-                 writes the show's files, never the console, so it is not
-                 behind the arming checkbox; it previews first, and writes
-                 only on its own second click. plan.json is never touched. -->
+            <!-- "Keep this in the show": the change into plan.json and each
+                 sheet it touches (`promote.py`), offered here in History, in
+                 step 2 from a standing preview and in step 3 after a write;
+                 the panel moves to the button pressed. It writes the show's
+                 files, never the console, so it is not behind the arming
+                 checkbox; it previews first, and writes only on its own
+                 second click. instructions.md is never written. -->
             <div class="promote-panel" id="promote-panel" hidden>
               <strong id="promote-title"></strong>
               <pre class="conv-source-pre" id="promote-preview"></pre>
               <ul class="amend-infos" id="promote-infos"></ul>
               <div class="apply-run-row">
-                <button type="button" class="btn btn-primary btn-sm" id="promote-confirm-btn">Write it into instructions.md and input.csv</button>
+                <button type="button" class="btn btn-primary btn-sm" id="promote-confirm-btn">Write it into plan.json and the sheets</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="promote-cancel-btn">Cancel</button>
               </div>
               <p class="panel-message" id="promote-message" hidden></p>
@@ -1405,6 +1497,8 @@
             <button type="button" class="btn btn-secondary btn-sm" id="watch-make-show" hidden
                title="New show from the console in the bar: captures the desk to input.csv, busses.csv and outputs.csv. Nothing is written to the desk, and Watch keeps running.">Make a show from this desk</button>
             <span class="meta" id="last-updated"></span>
+            <!-- Opened from another machine: shown by shell.js. -->
+            <p class="meta watch-remote-note" id="watch-remote-note" hidden>Watching from another machine, read-only. Start, stop and change Watch on the laptop running Atoo.</p>
             <span class="push watch-controls">
               <span id="conn-pill" class="state">Not connected</span>
               <!-- Shown only while Virtual soundcheck is on, so the state is
@@ -1448,12 +1542,14 @@
                         title="Click to hide every warning; click again to show them"><span class="count-num">0</span> Warning<span class="count-hidden" hidden></span></button>
                 <button type="button" class="count-pill count-info" data-sev="info" aria-pressed="false"
                         title="Click to hide every info; click again to show them"><span class="count-num">0</span> Info<span class="count-hidden" hidden></span></button>
+                <button type="button" class="count-pill count-note" data-sev="note" aria-pressed="false"
+                        title="Click to hide every note; click again to show them"><span class="count-num">0</span> Note<span class="count-hidden" hidden></span></button>
               </section>
             </div>
           <section class="panel box table-box watch-table-wrap" aria-label="Alerts">
             <!-- The verdict (§10): TROUBLE, WARNING or ALL OK, read from
                  the desk; NOT WATCHING before Start. The counts sit on its
-                 right. Warning and Info are buttons -- a click
+                 right. Warning, Info and Note are buttons -- a click
                  hides every row of that severity, a second click brings
                  them back. Error is not: an error is a setting that cannot
                  work, and hiding all of them at once is unsafe. -->
@@ -1596,8 +1692,8 @@
          dicts and only those (FR-X.15b), with jump links a finding carries
          in its own `jumps` list. The verdict comes first,
          then one line per
-         finding -- To check, the critic's Advice -- and two closed folds,
-         Choices (every INFO) and Build details. -->
+         finding -- To check, the critic's Advice, To review -- and two
+         closed folds, Choices (every NOTE) and Build details. -->
     <div class="dock-col" id="dock-col">
       <button type="button" class="dock-tab" id="dock-tab" aria-expanded="true" aria-controls="findings-dock" title="Show findings">
         <span class="dock-tab-count is-zero" id="dock-tab-count">0</span>
@@ -1608,7 +1704,7 @@
           <div>
             <h2 class="dock-title">Findings <span class="dock-title-count is-zero" id="dock-title-count"
                 title="Errors and warnings: what needs a look">0</span></h2>
-            <p class="dock-subtitle">What needs a look, first</p>
+            <p class="dock-subtitle" id="dock-subtitle">What needs a look, first</p>
           </div>
           <div class="dock-header-spacer"></div>
           <button type="button" class="btn-icon btn-icon-muted" id="dock-collapse-btn" title="Collapse the Findings panel" aria-label="Collapse the Findings panel">&#8594;</button>
@@ -1631,7 +1727,15 @@
               <span class="dock-head-note">a second model's opinion; never blocks Apply</span></h3>
             <ul class="dock-list" id="dock-advice-list"></ul>
           </section>
-          <!-- Every INFO but the build details, closed by default (its
+          <!-- Every INFO: what might need to go back into the
+               plan, or be checked -- the desk differing from the plan, a send
+               the plan does not have. Open, as To check is. -->
+          <section class="dock-section" id="dock-review" hidden>
+            <h3 class="dock-head">To review <span class="dock-count" id="dock-review-count">0</span>
+              <span class="dock-head-note">might need to go back into the plan, or be checked</span></h3>
+            <ul class="dock-list" id="dock-review-list"></ul>
+          </section>
+          <!-- Every NOTE but the build details, closed by default (its
                state remembered per viewer). A section fold: the label is the summary,
                with one chevron. -->
           <details class="dock-fold fold dock-info" id="dock-info" hidden>

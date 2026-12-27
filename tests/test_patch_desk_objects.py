@@ -431,6 +431,49 @@ def test_the_command_edits_a_bus_the_plan_does_not_know_and_undo_restores(
     assert after["/io/out/LCL/5/grp"][0] == "BUS" and after["/io/out/LCL/5/in"][0] == 9
 
 
+def _renumbered_matrix(model: str):
+    """A Matrix the plan does not know, read off the desk as Matrix 1 and
+    renumbered to 3: the amendment, and the desk it was read from."""
+    from atoo import initialize
+    plan = _without_outputs("Matrix 1")
+    plan["meta"]["console_model"] = model
+    change_set = patch.validate_change_set(_modify("output", "Room EQ", {"index": 3}))
+    desk = {f"/mtx/{n}/name": "" for n in range(1, 9)}
+    desk.update({f"/main/{n}/name": "" for n in range(1, 5)})
+    desk["/mtx/1/name"] = "Room EQ"
+    for address, _t in patch.member_reads(plan, change_set, desk):
+        desk[address] = next(x.value for x in initialize.freed_leaves(model, address)
+                             if x.address == address)
+    desk.update({"/mtx/1/fdr": -6.0, "/mtx/1/eq/1g": 3.0, "/main/1/send/MX1/on": 1,
+                 "/main/1/send/MX1/lvl": -3.0, "/ch/33/send/MX1/on": 1})
+    amendment, _merge = patch.plan_patch(plan, change_set, occupancy(), console_model=model,
+                                         desk_objects=desk)
+    assert not amendment.blocked, [c.reason for c in amendment.blocked]
+    return amendment, desk
+
+
+@pytest.mark.parametrize("model", MODELS)
+def test_the_write_evaluates_exactly_what_the_preview_showed(model):
+    """A renumbered desk object's addresses were written twice -- the plan's
+    own render (a name, a unity fader) and then the values the desk read --
+    so a running Matrix feed jumped to 0 dB and back, and the run evaluated
+    more addresses than the armed preview counted."""
+    from atoo import initialize
+    from tests.test_apply import FakeConsole
+
+    amendment, read = _renumbered_matrix(model)
+    targets = amend.amendment_targets(amendment)
+    previewed = [t.address for t in targets.to_write]
+    state = {leaf.address: (leaf.value, leaf.value_type)
+             for leaf in initialize.load_capture(model).leaves}
+    state.update({address: (value, state.get(address, (None, "f"))[1])
+                  for address, value in read.items()})
+    result = amend.apply_amendment(amendment, FakeConsole(state), dry_run=True, targets=targets)
+    evaluated = [w.address for w in result.writes]
+    assert len(evaluated) == len(set(evaluated)), "an address is written twice"
+    assert sorted(evaluated) == sorted(previewed)
+
+
 @pytest.mark.parametrize("model", MODELS)
 def test_a_matrix_the_plan_does_not_know_is_renumbered_from_what_the_desk_read(model):
     from atoo import initialize

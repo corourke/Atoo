@@ -184,7 +184,7 @@ def test_patch_review_uses_only_the_scale(tmp_path, monkeypatch, desk, model, th
                 page.click("#nav-apply")
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", TEXT)
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_function(
                     "document.getElementById('patch-timing').innerText.includes('Timing')",
                     timeout=60000)

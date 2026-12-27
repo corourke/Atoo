@@ -77,7 +77,7 @@ def test_a_family_that_holds_another_model_is_not_asked_for_what_it_lacks(model,
     assert set(rows) == removed
     for row in rows.values():
         assert row.prior_value is None and row.would_change and row.forced_by == selector
-    [line] = [w for w in result.warnings if w.startswith("INFO the preview read the desk")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE the preview read the desk")]
     assert_line_equals_what_the_desk_received(line, udp)
     assert "did not answer" not in line
 
@@ -130,5 +130,5 @@ def test_a_rack_like_desk_with_gates_and_an_fx_slot_on_other_models_is_not_slow(
         took = time.monotonic() - began
     assert took < 5.0
     assert not {a for a, _ in udp.requests} & removed
-    [line] = [w for w in result.warnings if w.startswith("INFO the preview read the desk")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE the preview read the desk")]
     assert "did not answer" not in line

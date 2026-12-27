@@ -14,7 +14,9 @@ from atoo.audit import DEFAULT_RULES, ConsoleState, Severity
 from atoo.cli import main
 from atoo.watch import NO_PLAN_RULE_ID, no_plan_note, plan_notes, watch
 
-fastapi_testclient = pytest.importorskip("fastapi.testclient")
+from conftest import require_fastapi_testclient  # noqa: E402
+
+fastapi_testclient = require_fastapi_testclient()
 
 
 def _desk() -> dict:

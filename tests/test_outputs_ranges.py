@@ -142,8 +142,9 @@ def test_two_rows_that_both_feed_a_socket_are_still_refused(church):
     said = [r.text() for r in outputs_sheet.overlay(church.plan, rows, complete=True,
                                                     console_model="wing-full").refusals]
     assert len(said) == 16
+    # line 151: after the 147 socket rows and the two monitor rows
     assert said[0].startswith("outputs.csv, USB 1, output 'USB 1': is listed twice (lines 31 "
-                              "and 149)")
+                              "and 151)")
 
 
 def test_a_build_lays_on_a_run_too(church):

@@ -155,7 +155,7 @@ def test_the_cli_reviews_the_recorded_reply_instead_of_refusing_it(
     out = capsys.readouterr()
     assert code == 0, out.err
     assert "could not be compiled" not in out.err
-    assert "INFO the change set left out add.busses" in out.out
+    assert "NOTE the change set left out add.busses" in out.out
     review = json.loads(review_path.read_text(encoding="utf-8"))
     assert any("left out add.busses" in info for info in review["infos"])
     assert review["to_write"]
@@ -197,4 +197,4 @@ def test_a_saved_reply_with_sections_left_out_loads_with_an_info(tmp_path, desk,
 
     out = capsys.readouterr()
     assert code == 0, out.err
-    assert "INFO the change set left out add.busses" in out.out
+    assert "NOTE the change set left out add.busses" in out.out

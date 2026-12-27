@@ -7,7 +7,7 @@ preview, reading the same settings with node dumps and a window of requests in
 flight, took 5. Now both read the same way. What the one-at-a-time read was
 for still holds, and these tests pin it, over the wire with a window of 8:
 
-* a value its selector governs is written after the selector and journalled
+* a value its selector governs is written after the selector and journaled
   with the prior it had under the OLD selector;
 * every float a dump printed rounded is read again exactly, so the journal's
   priors are the desk's values and Undo puts back what was there;
@@ -77,12 +77,12 @@ def test_a_setting_a_write_moved_after_it_was_skipped_is_written_too():
     desk, result = _knock_on_run()
     assert (desk.values["/ch/1/name"], desk.values["/ch/2/name"]) == ("Kick", "Snare")
     [record] = [w for w in result.writes if w.address == "/ch/2/name"]
-    # Journalled with what it held before the run, so Undo leaves it as it was.
+    # Journaled with what it held before the run, so Undo leaves it as it was.
     assert (record.status, record.prior_value, record.readback_value) == (
         "match", "Snare", "Snare")
     assert result.writes[-1] is record
     [said] = [w for w in result.warnings if "changed on the desk while it wrote" in w]
-    assert said.startswith("INFO 1 setting(s) the run had found already set changed")
+    assert said.startswith("NOTE 1 setting(s) the run had found already set changed")
     assert "it read 'Knocked'" in said
 
 
@@ -129,7 +129,7 @@ def test_a_real_run_asks_no_setting_one_at_a_time_that_the_read_up_front_answere
     assert written
     # Each written setting is read back once; nothing is asked before its write.
     assert sorted(asked) == sorted(written)
-    assert any(w.startswith("INFO the run, before its writes, read the desk with")
+    assert any(w.startswith("NOTE the run, before its writes, read the desk with")
                for w in result.warnings)
 
 

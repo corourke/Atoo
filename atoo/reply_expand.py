@@ -90,7 +90,7 @@ import json
 import re
 
 from atoo import console_facts as facts
-from atoo import inferred, plan_compat, plan_schema, user_patch
+from atoo import inferred, plan_schema, user_patch
 from atoo.diagnostics import Diagnostic, Severity
 from atoo.schema_check import validate as validate_schema
 
@@ -446,24 +446,6 @@ def _named_map(items: list, section: str) -> dict:
         entry = {k: v for k, v in item.items() if k != "name"}
         out[name] = entry
     return out
-
-
-def _normalise_old_keys(reply: dict) -> None:
-    """The courtesy, before the reply is checked: an output's or a
-    dedicated-output destination's `socket`/`sockets` meant `patch`/
-    `patches`, and a model that reached for the old names is not refused
-    for it (`plan_compat`). In place, on the array-form sections."""
-    for i, item in enumerate(reply.get("outputs") or []):
-        if isinstance(item, dict):
-            reply["outputs"][i] = plan_compat.normalise_entry(item)
-    for bus in reply.get("busses") or []:
-        if not isinstance(bus, dict):
-            continue
-        if "destination" in bus:
-            bus["destination"] = plan_compat.normalise_entry(bus["destination"])
-        many = bus.get("destinations")
-        if isinstance(many, list):
-            bus["destinations"] = [plan_compat.normalise_entry(d) for d in many]
 
 
 def expand_structure(plan: dict) -> None:
@@ -877,10 +859,16 @@ def expand_mechanical(plan: dict, rows, *, console_model: str | None,
 
     # A channel number the conventions or instructions state is held for
     # that strip; the counted ones step round it.
+    # So is a number the reply states for a channel: counted strips before
+    # it in the reply step round it rather than taking it first (Bass on
+    # strip 1, written after Kick and Snare, left two channels on one strip).
     for channel in channels:
         found = instructed.get(id(channel))
         if found and found.get("channel") is not None:
             reserved.setdefault(channel.get("bank") or "ch", set()).add(found["channel"])
+        stated = channel.get("channel") if is_compact_channel(channel) else None
+        if isinstance(stated, int) and not isinstance(stated, bool):
+            reserved.setdefault(channel.get("bank") or "ch", set()).add(stated)
 
     colours = _category_colours(plan.pop("category_colors", None))
     rules = CategoryRules(category_table, plan)
@@ -910,7 +898,9 @@ def expand_mechanical(plan: dict, rows, *, console_model: str | None,
         stereo = bool(pair_row) or bool(channel.get("stereo"))
         bank = channel.get("bank") or "ch"
         number = channel.get("channel") or _next_number(counters, bank, reserved)
-        counters[bank] = number
+        # Never back: a stated number below the count leaves the count
+        # where it was; one above it is counted on from.
+        counters[bank] = max(counters.get(bank, 0), number)
         numbered.setdefault(bank, []).append(number)
         name = channel.get("name") or row.name
         if len(name) > facts.NAME_MAX_CHARS:
@@ -1567,7 +1557,7 @@ def build_instructed_strips(plan: dict, work: list[dict], *, rules: "CategoryRul
             decided.append(f"stereo ({strip.stereo_why})")
         said += ". Decided where the text is silent: " + "; ".join(decided) + category_note
         severity = Severity.WARNING if (item["patched"] and item["conflict"]) \
-            or item["number_conflict"] else Severity.INFO
+            or item["number_conflict"] else Severity.NOTE
         findings.append(Diagnostic(severity=severity, code="reply.instructed-strip", where=where,
                                    message=said, source="build"))
     return added
@@ -1713,7 +1703,7 @@ def _expand_instructed(channel: dict, found: dict, counters: dict, numbered: dic
         number = stated_number
     else:
         number = channel.get("channel") or _next_number(counters, bank, reserved)
-        counters[bank] = number
+        counters[bank] = max(counters.get(bank, 0), number)
     numbered.setdefault(bank, []).append(number)
     name = channel.get("name") or input_name
     if len(name) > facts.NAME_MAX_CHARS:
@@ -1900,7 +1890,6 @@ def expand(reply: dict, *, input_csv: str | None = None, findings: list | None =
     rows = None
     array_form = is_array_form(reply)
     if array_form:
-        _normalise_old_keys(reply)
         drop_null_optionals(reply, plan_schema.REPLY_SCHEMA)
         repairs.extend(repair_reply(reply))
         violations = validate_schema(reply, plan_schema.REPLY_SCHEMA, path="reply")
@@ -1940,12 +1929,7 @@ def expand(reply: dict, *, input_csv: str | None = None, findings: list | None =
         expand_sends(reply, findings, exclude=built)
     else:
         # The plan's own shape, from a replay or an unconstrained provider:
-        # the same reading of a null that says nothing -- after the
-        # renaming, so an old `"socket": null` is kept as `"patch": null`.
-        renamed = plan_compat.normalise_plan(reply)
-        if renamed is not reply:
-            reply.clear()
-            reply.update(renamed)
+        # the same reading of a null that says nothing.
         drop_null_optionals(reply, plan_schema.GENERATION_SCHEMA)
     if strips and rows is not None and not compact:
         # A reply with no compact channel (a replay, an unconstrained
@@ -1961,10 +1945,54 @@ def expand(reply: dict, *, input_csv: str | None = None, findings: list | None =
     if rows is not None:
         apply_stated_presets(reply, rows, findings=findings, pairs=pairs)
         apply_stated_columns(reply, rows, findings=findings, pairs=pairs)
+        apply_unpatched_rows(reply, rows, findings=findings, pairs=pairs)
     # Last, so every channel's socket is the one the plan will patch.
     expand_output_runs(reply, findings)
     expand_processed_feeds(reply, findings, console_model=console_model)
+    expand_monitor_sources(reply, findings, console_model=console_model)
     return repairs
+
+
+def expand_monitor_sources(plan: dict, findings: list | None = None, *,
+                           console_model: str | None = None) -> int:
+    """Each Main's or Matrix's `monitor_source` (the reply's word: the desk's
+    monitor outputs that listen to it) moved to the plan's own `monitors`, as the desk's value (`MTX.4`), with the index the output
+    has or will be given. A monitor two outputs both claim keeps the first,
+    and the second is a WARNING naming both. Returns how many were set."""
+    to_come = None
+    set_by: dict[str, str] = {}
+    for key, entry in (plan.get("outputs") or {}).items():
+        if not isinstance(entry, dict) or "monitor_source" not in entry:
+            continue
+        stated = entry.pop("monitor_source") or []
+        group = {"main": "MAIN", "matrix": "MTX"}.get(entry.get("kind"))
+        index = entry.get("index")
+        if group and not isinstance(index, int):
+            if to_come is None:
+                to_come = _output_indices_to_come(plan, console_model)
+            index = (to_come.get(key) or (None, None))[1]
+        if not group or not isinstance(index, int):
+            continue
+        for monitor in stated:
+            if monitor not in (1, 2):
+                continue
+            value = f"{group}.{index}"
+            held = (plan.get("monitors") or {}).get(str(monitor))
+            if held is not None and held != value:
+                if findings is not None:
+                    findings.append(Diagnostic(
+                        severity=Severity.WARNING, code="build.monitor-source",
+                        where=f"outputs[{key}]",
+                        message=(f"monitor {monitor} ({facts.MONITOR_WORDS[monitor]}) listens "
+                                 f"to {facts.monitor_source_words(held)}"
+                                 + (f" '{set_by[str(monitor)]}'" if str(monitor) in set_by
+                                    else "")
+                                 + f"; '{key}' also said it was its source, and was not made so"),
+                        source="build"))
+                continue
+            plan.setdefault("monitors", {})[str(monitor)] = value
+            set_by[str(monitor)] = key
+    return len(set_by)
 
 
 def _output_indices_to_come(plan: dict, console_model: str | None
@@ -2306,6 +2334,40 @@ def settle_line_gains(plan: dict, findings: list | None = None, texts=()) -> int
     return count
 
 
+def apply_unpatched_rows(plan: dict, rows, *, findings: list | None = None,
+                         pairs: dict | None = None) -> int:
+    """`OFF` in a row's patch column: its channel is
+    patched from nothing, whatever the reply or the conventions chose, and
+    Apply sets its input to OFF. Said at INFO (`reply.unpatched-by-list`).
+    A stereo pair with either row OFF is unpatched whole: one input of a
+    pair cannot be taken off alone. Returns how many channels it unpatched."""
+    from atoo.input_list import format_socket, rows_feeding
+
+    count = 0
+    for channel in plan.get("channels") or []:
+        if not isinstance(channel, dict):
+            continue
+        fed = rows_feeding(channel, rows, (pairs or {}).get(id(channel)))
+        off = [row for row in fed if getattr(row, "unpatched", False)]
+        if not off:
+            continue
+        was = channel.get("patch") if isinstance(channel.get("patch"), dict) else None
+        channel["patch"] = None
+        source = channel.setdefault("source", {})
+        source["unpatched"] = "input.csv"
+        count += 1
+        if findings is not None:
+            was_words = (", ".join(format_socket(was.get("group"), n)
+                                   for n in was.get("sockets") or []) if was else "")
+            findings.append(_info(
+                "reply.unpatched-by-list", f"channels[{channel.get('name')}]",
+                f"{channel.get('name')!r} is patched from nothing: the input list's patch column "
+                f"says OFF for {off[0].name!r}"
+                + (f", so the reply's {was_words} is not used" if was_words else "")
+                + ". Apply sets its input to OFF."))
+    return count
+
+
 def apply_stated_presets(plan: dict, rows, *, findings: list | None = None,
                          pairs: dict | None = None) -> int:
     """A row's stated preset replaces whatever its channel carries, in
@@ -2610,7 +2672,7 @@ def _pair_phantom(row, pair_row, where: str, findings: list | None) -> bool:
 
 
 def _info(code: str, where: str, message: str) -> Diagnostic:
-    return Diagnostic(severity=Severity.INFO, code=code, where=where,
+    return Diagnostic(severity=Severity.NOTE, code=code, where=where,
                       message=message, source="build")
 
 

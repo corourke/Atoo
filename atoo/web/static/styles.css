@@ -316,6 +316,9 @@ button:focus-visible, .btn:focus-visible, .btn-icon:focus-visible {
    neutral at zero shown: their colour means trouble on screen now. The
    struck-through .is-suppressed state below still wins. */
 .count-info:is(.has-count, .has-hidden) { background: var(--info-bg); color: var(--info-fg); border-color: transparent; }
+/* A Note pill stays neutral: a note never asks for anything.
+   Its number is in the page's own text colour when there is one. */
+.count-note:is(.has-count, .has-hidden) { color: var(--text); border-color: var(--border-strong); }
 
 .summary-meta { margin-left: auto; color: var(--text-dim); font-size: 12px; }
 
@@ -395,6 +398,10 @@ tbody tr:nth-child(odd) { background: var(--bg-row-alt); }
 .sev-error { background: var(--danger-bg); color: var(--danger-fg); }
 .sev-warning { background: var(--warning-bg); color: var(--warning-fg); }
 .sev-info { background: var(--info-bg); color: var(--info-fg); }
+/* NOTE: a decision announced, or context. The quietest tag:
+   neutral, outlined, never a colour that asks for attention. */
+.sev-note, .sev.sev-note { background: var(--bg-row-alt); color: var(--text-dim);
+  border: 1px solid var(--border-strong); }
 
 .finding-title { font-weight: 600; }
 .finding-detail { color: var(--text-dim); }
@@ -1068,8 +1075,9 @@ html { scroll-padding-top: calc(var(--pin-h, 0px) + var(--pipe-h, 0px) + 8px); }
 .dock-item[data-sev="error"] { border-left-color: var(--danger-fg); }
 .dock-item[data-sev="warning"] { border-left-color: var(--warning-fg); }
 .dock-item[data-sev="info"] { border-left-color: var(--info-fg); }
-/* The critic's advice: same severity, but an opinion, not a fact -- a
-   dashed rule instead of a solid one. */
+/* The critic's advice: an opinion, not a fact -- a dashed rule instead of
+   a solid one, in its level's colour (INFO, or WARNING for a line of yours
+   still not carried out). */
 .dock-item.is-advice { border-left-style: dashed; }
 .dock-item-check { flex: none; margin: 10px 0 0; width: 14px; height: 14px; accent-color: var(--accent); }
 .dock-row { flex: 1 1 auto; min-width: 0; }
@@ -1630,20 +1638,20 @@ details.fold > summary.dock-head:focus-visible { outline: 2px solid var(--accent
 .note-dialog textarea:focus { border-color: var(--accent); outline: none; }
 .note-dialog-hint { margin: 0; font-size: 12px; color: var(--text-dim); }
 .note-dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+/* What Rebuild Plan discards on a captured show: a short list,
+   scrolled when a desk has many. */
+.rebuild-dialog { width: min(560px, calc(100vw - 32px)); }
+.rebuild-discards { margin: 0; padding-left: 18px; max-height: 40vh; overflow-y: auto; }
+.rebuild-discards li { margin: 2px 0; }
 .it tr.row-invalid td { background: var(--warning-bg); }
 /* An empty Name, Category or Type -- the cells a row cannot
    load without -- outlined, with "required" as its placeholder. */
 .it td input.is-required-empty { border-color: var(--warning-fg); }
 .it td input.is-required-empty::placeholder { color: var(--warning-fg); opacity: 0.8; }
-/* Step 02's Order cell, Skip box, row moves and insert (FR-1.1). A
-   skipped row is dimmed: still in input.csv, out of the next build. */
+/* Step 02's Order cell, row moves and insert (FR-1.1). A skipped row
+   (`-` in Order) is dimmed: still in input.csv, out of the next build. */
 .it td.col-order { width: 1%; white-space: nowrap; padding-left: 3px; padding-right: 3px; }
 .it td input.order-input { width: 2.8em; min-width: 2.8em; text-align: center; }
-.skip-toggle {
-  display: inline-flex; align-items: center; gap: 2px; margin-left: 3px;
-  font-size: 11px; color: var(--text-dim); cursor: pointer; vertical-align: middle;
-}
-.skip-toggle input { margin: 0; }
 .it tr.row-skipped td, .ct tr.row-skipped td { opacity: 0.45; }
 .it tr.row-skipped td.col-order, .it tr.row-skipped td.col-move { opacity: 1; }
 .it tr.row-skipped td [data-col="name"] { text-decoration: line-through; }
@@ -1677,6 +1685,12 @@ details.fold > summary.dock-head:focus-visible { outline: 2px solid var(--accent
   font-size: 14px; line-height: 1.5;
 }
 .plan-apply-diff-text { flex: 1 1 280px; min-width: 0; }
+/* Back out: the same plain line, for plan.previous.json. */
+.plan-back-out {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 0 0 10px;
+  font-size: 14px; line-height: 1.5;
+}
+.plan-back-out-text { flex: 1 1 280px; min-width: 0; }
 
 @media (max-width: 900px) {
   .build-body { overflow: auto; }
@@ -2254,6 +2268,10 @@ button.desk-strip:hover { filter: brightness(1.15); }
 .desk-strip.is-unknown .desk-strip-name { color: var(--warning-fg); }
 .desk-strip.is-new { border-color: var(--ready-fg); box-shadow: 0 0 0 1px var(--ready-fg); }
 .desk-strip.is-edit { border-color: var(--info-fg); }
+/* A refused change's verify error names this strip. */
+.desk-strip.has-error { border-color: var(--danger-fg); box-shadow: 0 0 0 1px var(--danger-fg); }
+.detail-refused { font-size: 13px; margin: 6px 0 0; color: var(--danger-fg); }
+.detail-errors { margin: 6px 0 0; padding-left: 18px; font-size: 13px; color: var(--danger-fg); }
 .desk-strip.is-moved { border: 2px dashed var(--info-fg); }
 /* Blue is "this write changes it", on a strip the plan leaves unused too. */
 .desk-strip.is-changes, .desk-strip.is-free.is-changes { border: 2px solid var(--info-fg); }
@@ -2279,6 +2297,7 @@ button.desk-strip:hover { filter: brightness(1.15); }
 .desk-legend .l-moved::before { border: 2px dashed var(--info-fg); }
 .desk-legend .l-unknown::before { border: 1px dashed var(--warning-fg); background: var(--warning-bg); }
 .desk-legend .l-released::before { border: 2px dashed var(--warning-fg); }
+.desk-legend .l-error::before { border: 2px solid var(--danger-fg); }
 
 /* ---- Detail: a Preview tile's changes in the side bar ----
    On Apply the side bar takes what the 900px of steps leave of the
@@ -2615,6 +2634,8 @@ body.has-modal { overflow: hidden; }
   background: transparent; color: var(--info-fg);
   border-color: color-mix(in srgb, var(--info-fg) 45%, transparent);
 }
+/* N: a note, the quietest badge. */
+.fbadge-note { background: transparent; color: var(--text-dim); border-color: var(--border-strong); }
 .fbadge:hover { filter: brightness(1.15); }
 .fbadge:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dock-item.jump-flash {
@@ -2731,6 +2752,9 @@ body.is-demo-show :is(#input-table input, #input-table select, #wc-table input,
   background: color-mix(in srgb, var(--caution-solid) 11%, var(--bg-panel));
 }
 #alert-table tr.sev-row-info { --sev-bar: color-mix(in srgb, var(--info-fg) 45%, transparent); }
+/* A NOTE row: a decision or context, the quietest row: a
+   neutral bar, and the info rows' quiet type (below). */
+#alert-table tr.sev-row-note { --sev-bar: var(--border-strong); }
 #alert-table .col-sev { width: 160px; }
 #alert-table .col-where { width: 220px; }
 /* A Where wraps at its spaces, so one long list of strips ("CH 1, CH 2, ...,
@@ -2787,12 +2811,13 @@ button.count-pill:focus-visible { outline: 2px solid var(--accent); outline-offs
 .watch-suppressed-item[data-sev="error"] { border-left-color: var(--alarm-solid); }
 .watch-suppressed-item[data-sev="warning"] { border-left-color: var(--caution-solid); }
 .watch-suppressed-item[data-sev="info"] { border-left-color: color-mix(in srgb, var(--info-fg) 45%, transparent); }
+.watch-suppressed-item[data-sev="note"] { border-left-color: var(--border-strong); }
 .watch-suppressed-item .watch-row-hide-hit { margin: -6px 0 -6px -8px; }
 .watch-suppressed-item b { color: var(--text); }
 .watch-suppressed-item code { font-size: 11px; }
 
 /* Info rows are notes: quieter type, so a screen of them still reads calm. */
-#alert-table tr.sev-row-info :is(.row-where, .row-claim) { font-size: 14px; font-weight: 600; color: var(--text-dim); }
+#alert-table tr:is(.sev-row-info, .sev-row-note) :is(.row-where, .row-claim) { font-size: 14px; font-weight: 600; color: var(--text-dim); }
 /* The row stays calm, but its INFO tag is the same blue as
    everywhere else (.sev-info, as in the Suppressed list) -- it was drawn
    grey and outlined here, and read as a different kind of thing. */
@@ -2804,7 +2829,7 @@ button.count-pill:focus-visible { outline: 2px solid var(--accent); outline-offs
 /* A new info row (a note, or a warning that turned into one) fades in from
    the info colour, under its dim text: the accent wash behind dim grey text
    read as a yellow bar with nothing on it. */
-#alert-table tr.row-new.sev-row-info { animation-name: flash-new-info; }
+#alert-table tr.row-new:is(.sev-row-info, .sev-row-note) { animation-name: flash-new-info; }
 @keyframes flash-new-info { from { background: var(--info-bg); } to { background: transparent; } }
 
 /* A watch that has gone quiet must not look calm: the table greys out
@@ -3017,7 +3042,6 @@ details.fold-details .setup-notes { font-size: 13px; }
 .build-body .state-badge,
 .build-body .ct thead th, .build-body .it thead th,
 .build-body .ct-unassigned,
-.build-body .skip-toggle,
 #build-steps .pipe-file-hint,
 .build-body .stack-list .stack-num,
 .build-body .fbadge { font-size: 11px; }
@@ -3307,6 +3331,8 @@ body.is-demo-show .wc-box .wc-add-row:has(> .empty[hidden]) { display: none; }
    cell's placeholder the plan's value, an edited cell a brass edge, a
    refused one red with its reason on a row under it. */
 .sheet-note { color: var(--text-dim); font-size: 13px; padding: 12px 16px; border-bottom: 1px solid var(--border); }
+/* A block's Add button, under its table, where the new row appears. */
+.sheet-add { padding: 10px 16px; }
 .plan-table-section .save-note { margin: 12px 16px; }
 .plan-table-section .sheet-refusals { margin: 12px 16px; }
 .block-head-spacer { flex: 1 1 auto; }
@@ -3487,3 +3513,71 @@ body.is-demo-show .wc-box .wc-add-row:has(> .empty[hidden]) { display: none; }
 .row-expand-btn { /* Every table's disclosure triangle: the glyph drawn at
    22px (11px wide), up from 14px (revision 3). */ font-size: 22px; }
 .row-expand-btn .chevron { line-height: 1; }
+
+/* Opened from another machine: read-only Watch. The server
+   refuses everything else (`atoo.perimeter`), so the controls that would
+   only be refused are not drawn; the Watch view itself is unchanged. */
+body.is-remote :is(#nav-build, #nav-apply, #bundle-change-btn, #bundle-new-btn,
+  #console-change-btn, #ping-btn, #ping-lock, #start-btn, #stop-btn, #start-lock,
+  .watch-interval, #watch-virtual, #watch-edit-sheets, #watch-make-show,
+  #wc-change-btn, #wc-new-btn, #wc-save-btn, #wc-save-lock, #wc-add-btn) {
+  display: none !important;
+}
+.watch-remote-note { margin: 0; flex-basis: 100%; }
+
+/* ---- Build: the three compiles and Build Changes ------------ */
+.compiles { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 8px; }
+@media (max-width: 700px) { .compiles { grid-template-columns: 1fr; } }
+.compile { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px;
+  background: var(--bg-row); font-size: 13px; }
+.compile.is-lead { border-color: var(--accent); background: var(--accent-tint); }
+.compile h4 { margin: 0 0 4px; font-size: 13px; display: flex; gap: 8px; align-items: center; }
+.compile p { margin: 0 0 8px; color: var(--text-dim); }
+.compile .count { font-family: var(--mono); background: rgba(0, 0, 0, .2); padding: 0 6px;
+  border-radius: 3px; margin-left: 6px; white-space: nowrap; }
+.compile .btn { white-space: nowrap; }
+.bc-pending { margin: 10px 0 0; font-size: 13px; }
+.bc-pending .state { margin-right: 6px; }
+.bc-preview { border: 1px solid var(--accent); border-radius: var(--radius); background: var(--bg-panel);
+  padding: 14px 16px; margin-top: 14px; }
+.bc-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px; }
+.bc-head h3 { margin: 0; font-size: 16px; }
+.bc-step { margin-top: 14px; }
+.bc-step-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.bc-step-n { width: 20px; height: 20px; border-radius: 50%; background: var(--accent);
+  color: var(--accent-ink); font-size: 11px; font-weight: 800; display: inline-grid;
+  place-items: center; flex: none; }
+.bc-step-head h4 { margin: 0; font-size: 14px; }
+.bc-lines { margin: 6px 0 0; padding: 0; list-style: none; }
+.bc-lines li { padding: 5px 0; border-bottom: 1px dashed var(--border); display: flex; gap: 8px;
+  align-items: baseline; flex-wrap: wrap; font-size: 13px; }
+.bc-lines li:last-child { border-bottom: 0; }
+.bc-lines .bc-what { font-weight: 600; }
+.bc-new { color: var(--ready-fg); font-family: var(--mono); font-size: 12px; }
+.bc-quote { color: var(--text-dim); font-style: italic; }
+.bc-refusal { background: var(--danger-bg); color: var(--danger-fg); border-radius: var(--radius);
+  padding: 10px 12px; margin-top: 10px; font-size: 13px; }
+.bc-refusal p { margin: 0 0 6px; }
+.bc-refusal p:last-child { margin-bottom: 0; }
+.bc-done { background: var(--ready-bg); color: var(--ready-fg); border-radius: var(--radius);
+  padding: 10px 12px; font-size: 13px; margin-top: 12px; }
+.bc-writes { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; font-size: 13px;
+  margin-top: 6px; }
+.bc-writes .bc-k { color: var(--text-dim); }
+.bc-actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap; }
+.bc-way-back { display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  border-top: 1px solid var(--border); margin-top: 10px; padding-top: 10px; font-size: 13px;
+  flex-wrap: wrap; }
+.bc-notes { margin-top: 10px; font-size: 12px; color: var(--text-dim); }
+.ct tr.row-unbuilt > td { background: var(--accent-tint); }
+.ct tr.row-unbuilt > td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
+.saved-tag { margin-left: 4px; }
+
+/* Build step 04 with no plan yet: busses.csv and outputs.csv as cards
+   (setup.js renderDeskSheets). */
+.desk-sheets { margin-top: 16px; }
+.desk-sheets-render { display: grid; gap: 14px; margin-top: 10px; }
+.desk-sheet-card { border: 1px solid var(--border, #2a2a2e); border-radius: 8px; padding: 12px 14px; }
+.desk-sheet-head { display: flex; align-items: center; gap: 10px; }
+.desk-sheet-head h3 { margin: 0; font-size: 1rem; }
+.desk-sheet-card > .btn { margin-top: 4px; }

@@ -101,7 +101,7 @@ def test_sp_e001_reaches_a_main_and_a_matrix_post_insert():
 def test_sp_e002_a_loaded_slot_nothing_inserts():
     [f] = _effects(_empty_desk(**{"/fx/2/mdl": "HALL"}))
     assert f.rule_id == "E002"
-    assert f.severity == Severity.INFO
+    assert f.severity == Severity.NOTE
     assert "FX2 (HALL)" in f.detail
 
 

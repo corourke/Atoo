@@ -808,8 +808,8 @@ def _bus_with_dedicated_output(index: int, group: str, sockets: list[int]) -> di
         "index": index,
         "destinations": [{
             "type": "dedicated_output", "label": None,
-            "socket": {"group": group, "sockets": sockets},
-            "sockets": [{"group": group, "sockets": sockets}],
+            "patch": {"group": group, "sockets": sockets},
+            "patches": [{"group": group, "sockets": sockets}],
         }],
     }
 
@@ -869,8 +869,8 @@ def test_diff_undeclared_output_patch_via_output_entry():
     bus's own dedicated output -- Matrix 1's L slot (2*1-1=1) declared at
     LCL 7, console reads LCL 8 (Matrix 1's R slot, 2*1=2) instead."""
     plan = {"channels": [], "busses": {}, "outputs": {
-        "Matrix": {"kind": "matrix", "index": 1, "socket": {"group": "LCL", "sockets": [7]},
-                   "sockets": [{"group": "LCL", "sockets": [7]}]},
+        "Matrix": {"kind": "matrix", "index": 1, "patch": {"group": "LCL", "sockets": [7]},
+                   "patches": [{"group": "LCL", "sockets": [7]}]},
     }}
     state = ConsoleState({"/io/out/LCL/7/grp": "MTX", "/io/out/LCL/7/in": 2})
     findings = diff_against_plan(state, plan)
@@ -883,8 +883,8 @@ def test_diff_stereo_output_socket_gets_differentiated_lr_values():
     DIFFERENT expected values, not the same one duplicated --
     LCL 7 (position 0, L) and LCL 8 (position 1, R) of Matrix 1."""
     plan = {"channels": [], "busses": {}, "outputs": {
-        "Matrix": {"kind": "matrix", "index": 1, "socket": {"group": "LCL", "sockets": [7, 8]},
-                   "sockets": [{"group": "LCL", "sockets": [7, 8]}]},
+        "Matrix": {"kind": "matrix", "index": 1, "patch": {"group": "LCL", "sockets": [7, 8]},
+                   "patches": [{"group": "LCL", "sockets": [7, 8]}]},
     }}
     state = ConsoleState({
         "/io/out/LCL/7/grp": "MTX", "/io/out/LCL/7/in": 1,
@@ -1360,3 +1360,24 @@ def test_a_malformed_group_entry_does_not_crash_the_diff():
         "dcas": {"Drums": None, "Guitars": ["Guitars"]},
     }
     assert diff_against_plan(state, plan) == []
+
+
+def test_a_plan_channel_with_no_bank_is_read_as_a_channel_strip(tmp_path, capsys):
+    """A hand-edited plan.json whose channel lost its `bank`: audit and every
+    Watch pass with that plan read it as a channel strip, as Apply does,
+    rather than ending in a KeyError traceback."""
+    import json as _json
+    from pathlib import Path as _Path
+
+    from atoo.cli import main
+
+    fixtures = _Path(__file__).parent / "fixtures"
+    plan = _json.loads((fixtures / "touringband.plan.json").read_text())
+    del plan["channels"][0]["bank"]
+    path = tmp_path / "plan.json"
+    path.write_text(_json.dumps(plan))
+    code = main(["audit", "--state", str(fixtures / "audit_demo_state.json"),
+                 "--plan", str(path)])
+    out = capsys.readouterr()
+    assert code in (0, 1, 2) and "Traceback" not in out.err + out.out
+    assert "KeyError" not in out.err + out.out

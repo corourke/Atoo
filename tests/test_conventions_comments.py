@@ -277,7 +277,7 @@ def ui_sources(tmp_path):
     show = tmp_path / "show"
     show.mkdir()
     (show / "input.csv").write_text(
-        "socket,name,category,type,model,phantom,notes\nAES50-A 1,Kick,drums,Mic,,FALSE,\n")
+        "patch,name,category,type,model,phantom,notes\nAES50-A 1,Kick,drums,Mic,,FALSE,\n")
     (show / "instructions.md").write_text(UI_INSTRUCTIONS)
     house = tmp_path / "house-rules.md"
     house.write_text(UI_HOUSE)

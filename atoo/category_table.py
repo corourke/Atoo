@@ -179,7 +179,7 @@ def parse(text: str, *, resolved_name: str = "resolved conventions") -> Parsed:
     body = section(text)
     if body is None:
         return Parsed(None, [Diagnostic(
-            severity=Severity.INFO, code=CODE_MISSING, where=resolved_name, source="build",
+            severity=Severity.NOTE, code=CODE_MISSING, where=resolved_name, source="build",
             message=(f"{resolved_name} has no '## {HEADING}' section (it was made before code "
                      "applied the per-category settings), so code applies none: the generator "
                      "writes every channel's settings, as before"),

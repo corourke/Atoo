@@ -193,6 +193,10 @@ class WatchEvent:
     #: A finding still standing whose account changed:
     #: a clip's count or its longest, not the seconds-ago that move every pass.
     updated_findings: list[Finding] = field(default_factory=list)
+    #: Why the desk could not be read this pass, or None: the
+    #: pass then carries W006 in place of the rules' findings, clears
+    #: nothing, and the next pass is compared with the last that reached it.
+    unreachable: str | None = None
 
 
 #: The parts of a clip finding that move every pass on their own: how long
@@ -254,10 +258,15 @@ def watch(
             # RuntimeError inside a generator, which is not a useful
             # surprise for a caller who just ran out of states to show.
             return
+        # A reading that never reached the desk is not a clean
+        # desk. It is reported as W006, an ERROR that stands while it lasts,
+        # in place of whatever the rules would make of an empty reading.
+        unreachable = getattr(state, "unreachable", None)
         # A copy per cycle: a caller may swap the list's contents while
         # this runs (the Watch page's Save does, `WatchSession.replace_rules`),
         # and the next cycle then audits with the new rules.
-        findings = run_audit(state, list(rules) if rules is not None else None)
+        findings = ([desk_unreachable_finding(unreachable)] if unreachable else
+                    run_audit(state, list(rules) if rules is not None else None))
         noted = False
         if state.name_refresh is not None and state.name_refresh > 1:
             # The same finding every pass, so it is in the baseline and
@@ -280,15 +289,21 @@ def watch(
             cleared_findings: list[Finding] = []
         else:
             new_findings = [f for key, f in current.items() if key not in previous]
-            cleared_findings = [f for key, f in previous.items() if key not in current]
+            # Nothing is cleared by a reading of nothing.
+            cleared_findings = ([] if unreachable else
+                                [f for key, f in previous.items() if key not in current])
         updated_findings = [f for key, f in current.items() if previous is not None
                             and key in previous and f.rule_id == "L003"
                             and _account(f) != _account(previous[key])]
 
         yield WatchEvent(iteration, clock(), findings, new_findings, cleared_findings,
-                         updated_findings)
+                         updated_findings, unreachable=unreachable)
 
-        previous = current
+        # While the desk is unreachable the last reading that reached it stays
+        # the one compared with, W006 joined to it: the pass after the desk
+        # answers again says what changed while it was away, and W006 clears.
+        previous = ({**previous, **current} if unreachable and previous is not None
+                    else current)
         iteration += 1
         if max_iterations is None or iteration < max_iterations:
             sleep(interval)
@@ -353,7 +368,7 @@ def name_refresh_note(every: int) -> Finding:
     short = (f"refreshed about every {NAME_REFRESH_TARGET_SECONDS}s"
              if every == DEFAULT_NAME_REFRESH else f"refreshed every {every} readings")
     return watch_note(Diagnostic.audit(
-        NAME_REFRESH_RULE_ID, Severity.INFO, "watch",
+        NAME_REFRESH_RULE_ID, Severity.NOTE, "watch",
         "Names are refreshed, not read every pass",
         f"Strip, bus, DCA, mute-group and input-socket names are read at Start and "
         f"refreshed every {every} readings{about}; a rename shows up at the next refresh. "
@@ -373,7 +388,7 @@ def virtual_soundcheck_note() -> Finding:
     desk is never mistaken for one with nothing on its alternate inputs.
     Present while the switch is on and absent when it is off."""
     return watch_note(Diagnostic.audit(
-        VIRTUAL_SOUNDCHECK_RULE_ID, Severity.INFO, "watch", "Virtual soundcheck is on",
+        VIRTUAL_SOUNDCHECK_RULE_ID, Severity.NOTE, "watch", "Virtual soundcheck is on",
         "Virtual soundcheck is on: a channel on its alternate input (C004) and the global "
         "alternate switch (C005) are reported at INFO, not as warnings, and every one is still "
         "named. Turn it off when soundcheck ends, and any that is still on its alternate becomes "
@@ -440,6 +455,57 @@ def plan_changed_watcher(plan_path) -> "Callable[[], list[Finding]]":
 
 #: The rule id of the INFO saying this Watch has no plan, or one it could not read.
 NO_PLAN_RULE_ID = "W005"
+#: The rule id of the ERROR saying the desk could not be read.
+DESK_UNREACHABLE_RULE_ID = "W006"
+#: The rule id of the WARNING saying the desk on the line is not the one
+#: expected.
+OTHER_DESK_RULE_ID = "W007"
+
+
+def other_desk_finding(desk: "dict | None", expected: "list[dict]", source: str,
+                       goes_on: str = "Watch goes on, reading and judging the desk on the line",
+                       ) -> "Finding | None":
+    """W007: the desk that answered is not one `expected` names (by serial,
+    or by address for a desk that states none: `journal_stack.same_desk`),
+    or None when it is, or nothing was expected.
+
+    A warning, not a refusal: Watch reads and judges the desk
+    on the line, which may be right -- a show applied to a backup desk -- but
+    a responder elsewhere on the network, or the wrong address typed, would
+    otherwise be watched as the show's desk with nothing said. `source` says
+    where the expectation came from (`--serial`, the show's journals)."""
+    from atoo.journal_stack import describe_desk, same_desk
+
+    if not expected or desk is None:
+        return None
+    if any(same_desk(desk, other) for other in expected):
+        return None
+    named = "; ".join(describe_desk(other) for other in expected)
+    return Diagnostic.audit(
+        OTHER_DESK_RULE_ID, Severity.WARNING, "watch", "Not the desk expected",
+        f"The desk on the line is {describe_desk(desk)}, but {source} names {named}. "
+        f"{goes_on}; if it is not the one you meant, stop and point it at the right address.",
+        (),
+    )
+
+
+def desk_unreachable_finding(reason: str) -> Finding:
+    """W006: the desk did not answer this pass, so nothing on it was read.
+
+    Before this a desk that rebooted, or a laptop that dropped off the
+    network, read as an empty desk: no findings, every earlier finding
+    "cleared", and the page reading ALL OK. A reading of nothing is not
+    evidence, so the pass carries this ERROR instead, and clears nothing;
+    the findings of the last pass that reached the desk stand until it
+    answers again."""
+    return Diagnostic.audit(
+        DESK_UNREACHABLE_RULE_ID, Severity.ERROR, "watch", "The desk is not answering",
+        f"Nothing on the desk was read this pass ({reason}), so this is not a reading of it. "
+        "What the last pass that reached it found still stands until it answers again. "
+        "Check the desk's power and its network: the cable, the switch, and that this "
+        "computer is on the desk's network.",
+        (),
+    )
 
 
 def no_plan_note(plan_path=None, reason: str | None = None) -> Finding:
@@ -493,13 +559,14 @@ def clip_status_note(status) -> Finding:
     Keyed on on/off, so the command line says it again when it changes."""
     title = "Clip detection is on" if status.on else "Clip detection is off"
     return watch_note(Diagnostic.audit(
-        CLIP_STATUS_RULE_ID, Severity.INFO, "watch", title, status.detail,
+        CLIP_STATUS_RULE_ID, Severity.NOTE, "watch", title, status.detail,
         ("clip:on" if status.on else "clip:off",),
     ), "Clip detection", status.summary)
 
 
-def _note_rule(rule_id: str, title: str, description: str) -> RuleInfo:
-    return RuleInfo(rule_id, Severity.INFO, "watch", title, description, RUNS_WATCH)
+def _note_rule(rule_id: str, title: str, description: str,
+               severity: Severity = Severity.NOTE) -> RuleInfo:
+    return RuleInfo(rule_id, severity, "watch", title, description, RUNS_WATCH)
 
 
 #: Watch's own notes, for the Rules reference (`audit.rule_catalogue` has the
@@ -520,12 +587,25 @@ WATCH_NOTE_RULES: tuple[RuleInfo, ...] = (
     _note_rule(PLAN_CHANGED_RULE_ID, "The plan changed since Watch started",
                "The show's plan changed after Watch started (a rebuild or an apply), and Watch is "
                "still judging the desk against the plan as it was at Start. Stop Watch and start "
-               "it again to use the new plan."),
+               "it again to use the new plan.", Severity.INFO),
+    _note_rule(DESK_UNREACHABLE_RULE_ID, "The desk is not answering",
+               "A pass read nothing from the desk: it stopped answering (power, a cable, the "
+               "network), or the network refused the requests. The pass reports this in place "
+               "of any findings and clears none; the last pass that reached the desk stands "
+               "until it answers again, and the pass after that says what changed.",
+               Severity.ERROR),
+    _note_rule(OTHER_DESK_RULE_ID, "Not the desk expected",
+               "The desk that answered states a different serial from the one Watch was told "
+               "to expect (`atoo watch --serial`), or is none of the desks the open show's "
+               "journals were written to. Watch goes on, reading the desk that answered: a "
+               "show applied to a backup desk is a reason; a wrong address, or a device "
+               "elsewhere on the network answering for the desk, is another.",
+               Severity.WARNING),
     _note_rule(NO_PLAN_RULE_ID, "Watching without a plan",
                "Watch has no plan, or could not read the one it was given, so the checks "
                "listed under Compared with the plan are off, and a few others may warn about "
                "something the plan asked for. Start Watch with the show (`atoo watch --show "
-               "DIR`) to judge the desk against it."),
+               "DIR`) to judge the desk against it.", Severity.INFO),
 )
 
 
@@ -535,7 +615,7 @@ WINDOW_NOTE_CODE = "console.window"
 
 
 def window_note(environ=None) -> "WatchNote | None":
-    """The Watch page's INFO note saying what `ATOO_CONSOLE_WINDOW`
+    """The Watch page's NOTE saying what `ATOO_CONSOLE_WINDOW`
     did to a live watch's reads, or None when the window is
     the default. Its message is the line `atoo watch` prints for the
     same setting (`console.window_notice`); `atoo watch` does not
@@ -549,7 +629,7 @@ def window_note(environ=None) -> "WatchNote | None":
     short = (f"{window}, from {WINDOW_ENV}" if problem is None
              else f"{window} ({WINDOW_ENV} not taken as set)")
     return watch_note(Diagnostic.audit(
-        WINDOW_NOTE_CODE, Severity.INFO, "watch",
+        WINDOW_NOTE_CODE, Severity.NOTE, "watch",
         "Reads in flight", notice + ".", (),
     ), "Console window", short)
 

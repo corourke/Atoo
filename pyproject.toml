@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "atoo"
-version = "0.3.0"
-description = "Compile console conventions into a plan, apply it, prove it landed."
+version = "0.4.0"
+description = "Builds a complete show on a Behringer WING from your natural language preferences and input list, validates the show plan and audits every setting on the desk, and watches the desk before and during the show for what is quietly wrong."
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "AGPL-3.0-or-later" }
@@ -44,8 +44,9 @@ Changelog = "https://github.com/corourke/Atoo/blob/main/CHANGELOG.md"
 # forms; setuptools is what the packaging tests build a wheel with, offline,
 # and a venv made by Python 3.12 or newer no longer carries it. Playwright
 # also needs a Chromium binary, which pip cannot install
-# (`playwright install chromium` fetches one).
-test = ["pytest", "jsonschema", "httpx2", "playwright", "pyyaml", "setuptools>=68"]
+# (`playwright install chromium` fetches one). pytest-xdist runs the suite
+# across every core (`pytest -q -n auto`), as CI does.
+test = ["pytest", "pytest-xdist", "jsonschema", "httpx2", "playwright", "pyyaml", "setuptools>=68"]
 # The engine (compiler, apply, audit, watch) stays dependency-free (D9) --
 # this extra is only for `atoo ui`, a browser client over that same
 # engine. Install once from wherever this machine normally gets packages;

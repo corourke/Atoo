@@ -307,7 +307,7 @@ def test_after_an_undo_the_arm_tick_is_cleared_and_nothing_can_be_written_until_
                 page.click("#nav-apply")
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", TEXT)
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_selector("#amend-review:not([hidden])", timeout=60000)
                 page.check("#apply-arm-checkbox")
                 page.click("#apply-run-btn")
@@ -318,22 +318,22 @@ def test_after_an_undo_the_arm_tick_is_cleared_and_nothing_can_be_written_until_
                     "document.querySelector('#undo-result-state').textContent"
                     " && !/Reading/i.test(document.querySelector('#undo-result-state').textContent)",
                     timeout=30000)
-                assert page.locator("#apply-preview-btn").text_content() == "Preview write"
+                assert page.locator("#patch-run-btn").text_content() == "Preview write"
                 page.check("#apply-arm-checkbox")
                 page.click("#undo-run-btn")
                 page.wait_for_function(
                     "!document.querySelector('#undo-banner').hidden"
                     " && /put back/.test(document.querySelector('#undo-banner-head').textContent)",
                     timeout=30000)
-                # Step 2 is the write's box again, with the plain button.
-                assert page.locator("#apply-preview-btn").text_content() == "Preview"
+                # Step 2 is the write's box again, and the change's button its plain self.
+                assert page.locator("#patch-run-btn").text_content() == "Preview the change"
                 assert page.locator("#undo-result").is_hidden()
                 assert not page.locator("#apply-arm-checkbox").is_checked()
                 # No write control is on offer, and Undo is locked: nothing is left to undo.
                 assert page.locator("#apply-run-btn").is_hidden()
                 assert page.locator("#undo-run-btn").is_disabled()
                 # A new preview brings the write back, locked until Arm is ticked.
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_selector("#amend-review:not([hidden])", timeout=60000)
                 assert page.locator("#apply-step-3-title").inner_text() == "Arm and write"
                 assert not page.locator("#apply-arm-checkbox").is_checked()

@@ -8,7 +8,7 @@ wrote ch 1-19 and an amend then added ch 21-23, every address in the
 apply journal still holds what the apply put there, every one of them
 passes the guard below, and reversing that journal takes the show off the
 desk under the amend. That is fixed a level up, where it belongs
--- the bundle keeps one time-ordered stack of every journalled write, and
+-- the bundle keeps one time-ordered stack of every journaled write, and
 `atoo undo` pops the top of it and refuses a journal that is no
 longer the top. Nothing in this module changed; what changed is which
 journal it is handed.
@@ -18,14 +18,14 @@ FR-X.3 was written, captured BEFORE the write, and until this module
 existed nothing read one back. The brief promised the other half twice --
 D6 ("every write logged with its prior value, **fully reversible**,
 independent of console snapshots") and O2's success criterion ("every
-write is journalled **and reversible**") -- and `docs/user/applying.md`
+write is journaled **and reversible**") -- and `docs/user/applying.md`
 admitted the gap in as many words.
 
 ## Why this exists when the engineer already saves a snapshot
 
 After the board is patched, any good engineer will
 save a snapshot so a misstep isn't catastrophic before the show starts.
-Still, the project promises 'journalled writes, full undo', so those
+Still, the project promises 'journaled writes, full undo', so those
 safety features belong here too.
 
 That is the whole argument for building it, and it is exactly what D6's
@@ -116,7 +116,7 @@ It goes through `apply._write_target` (the same set_node/set_param path
 choice), is **read back** and proved, consults the same drained-datagram
 machinery for the unacked path's read-after-write race
 (`apply._late_confirmation`, `apply._recheck_disagreements`),
-and is **journalled** -- as an ordinary apply journal, via
+and is **journaled** -- as an ordinary apply journal, via
 `apply._write_journal`. That last point is what makes an undo undoable:
 `atoo undo <the undo's own journal>` is a redo, and there is no
 separate mechanism for it.
@@ -133,8 +133,11 @@ addresses this run declined to touch (`refused_changed_since`,
 
 ## A journal from a run that aborted
 
-`apply` stops the whole run on a socket-level failure and
-journals only the addresses it got through. Such a journal is partial by
+`apply` stops the whole run on a socket-level failure, when the
+desk stops answering, or when the operator stops it (Ctrl-C, or the UI's
+Stop), and journals only the addresses it got through -- the write on
+the wire when it stopped as `unreadable`, which the guard reads like any
+other. This module stops its own walk the same three ways. Such a journal is partial by
 construction and is the most important one to be able to reverse -- it is
 the one nobody planned for. Nothing special is needed: the records that
 are there are the writes that happened, and this module reverses those.
@@ -146,6 +149,8 @@ from __future__ import annotations
 
 import json
 import re
+import functools
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
@@ -156,11 +161,19 @@ from atoo.apply import (
     WriteRecord,
     WriteTarget,
     _const,
+    ERROR_REASON,
+    INTERRUPTED_REASON,
+    JOURNAL_SAVE_SECONDS,
+    STOPPED_REASON,
+    UNFINISHED_REASON,
+    abort_line,
     _extract_reply_value,
+    _format_for_node_command,
     _late_confirmation,
     _PendingCheck,
     _recheck_disagreements,
     _reply_mark,
+    _stop_requested,
     _values_equal,
     _write_journal,
     _write_target,
@@ -196,7 +209,7 @@ class UndoError(Exception):
 
 @dataclass
 class UndoStep:
-    """One journalled write and what this run decided to do about it.
+    """One journaled write and what this run decided to do about it.
 
     `applied_value` is the journal's `intended_value` -- what our run put
     there, and therefore what the desk must still hold for the reversal
@@ -252,6 +265,8 @@ class UndoResult:
     selection_source: str = "the whole journal"
     aborted: bool = False
     abort_reason: str | None = None
+    #: Stopped by the operator (the UI's Stop, or Ctrl-C), not by the desk.
+    stopped: bool = False
     replies_discarded: int = 0
     replies_used: int = 0
 
@@ -347,8 +362,8 @@ class UndoResult:
         if not detail:
             return "\n".join(lines)
         if self.aborted:
-            lines.insert(0, f"ABORTED: lost the connection to the console ({self.abort_reason}). "
-                            "Everything reversed before that point is journalled below.")
+            lines.insert(0, f"{abort_line(self.abort_reason, self.stopped)} "
+                            "Everything reversed before that point is journaled below.")
         for step in self.failed:
             lines.append(f"  DID NOT LAND {step.address}: wrote {step.restore_value!r}, "
                          f"console reports {step.current_value!r}")
@@ -386,6 +401,7 @@ class UndoResult:
             "warnings": list(self.warnings),
             "aborted": self.aborted,
             "abort_reason": self.abort_reason,
+            "stopped": self.stopped,
             "journal_path": self.journal_path,
             "selection": list(self.selection),
         }
@@ -693,6 +709,75 @@ class _StateReader:
         return value, None
 
 
+class _UndoRun:
+    """What an undo has done so far, held outside its body so one stopped
+    partway is still journaled, as `apply._Run` is for an
+    apply: the result being built, the reversal on the wire, and the
+    journal saved as the walk goes."""
+
+    def __init__(self, journal_path: "str | None", dry_run: bool) -> None:
+        self.journal_path = None if dry_run else journal_path
+        self.result: "UndoResult | None" = None
+        #: `(step, target, record)` while a reversal is on the wire.
+        self.in_flight: "tuple | None" = None
+        self._saved_at = 0.0
+
+    def save(self) -> None:
+        if self.journal_path is None or self.result is None:
+            return
+        now = time.monotonic()
+        if now - self._saved_at < JOURNAL_SAVE_SECONDS:
+            return
+        self._saved_at = now
+        _file_undo_journal(self.journal_path, self.result, aborted=True,
+                           abort_reason=UNFINISHED_REASON)
+
+    def stop(self, reason: str, stopped: bool) -> "UndoResult":
+        """The undo as it stands, stopped for `reason`, its journal written.
+        A reversal on the wire is recorded as sent, its fate unknown."""
+        result = self.result
+        if self.in_flight is not None:
+            step, target, record = self.in_flight
+            value = record.prior_value
+            step.record = WriteRecord(
+                address=target.address, description=target.description,
+                value_type=target.value_type,
+                method=("node" if _format_for_node_command(target.value_type, value) is not None
+                        else "param"),
+                ack=None, prior_value=record.intended_value, intended_value=value,
+                readback_value=None, status="unreadable",
+                timestamp=datetime.now(timezone.utc).isoformat())
+            step.verdict = REVERSAL_UNREADABLE
+            step.detail = "sent when the undo was stopped; whether it landed is unknown"
+        result.aborted, result.abort_reason, result.stopped = True, reason, stopped
+        if self.journal_path is not None:
+            _file_undo_journal(self.journal_path, result)
+        return result
+
+
+def _undo_journalled(undo_function):
+    """`undo_from_journal`'s guard: Ctrl-C returns a stopped
+    result with its journal written; any other exception writes the journal,
+    marked aborted with the error, and re-raises."""
+
+    @functools.wraps(undo_function)
+    def run_undo(journal, console=None, **kwargs):
+        run = _UndoRun(kwargs.get("journal_path"), kwargs.get("dry_run", True))
+        try:
+            return undo_function(journal, console, _run=run, **kwargs)
+        except KeyboardInterrupt:
+            if run.result is None:
+                raise
+            return run.stop(INTERRUPTED_REASON, stopped=True)
+        except BaseException as exc:
+            if run.result is not None:
+                run.stop(f"{ERROR_REASON}: {type(exc).__name__}: {exc}", stopped=False)
+            raise
+
+    return run_undo
+
+
+@_undo_journalled
 def undo_from_journal(
     journal: dict,
     console=None,
@@ -703,6 +788,7 @@ def undo_from_journal(
     state: dict | None = None,
     source_journal: str = "<journal>",
     phases=None,
+    _run: "_UndoRun | None" = None,
 ) -> UndoResult:
     """Reverse the writes a journal records, or preview the reversal.
 
@@ -748,6 +834,8 @@ def undo_from_journal(
                         journal_path=journal_path,
                         selection=list(roots) if roots else [],
                         selection_source=selection_source)
+    run = _run if _run is not None else _UndoRun(journal_path, dry_run)
+    run.result = result
 
     records = journal_records(journal)
     selected = [r for r in records
@@ -766,7 +854,7 @@ def undo_from_journal(
     # Old-journal rows: skipped by the apply, but under a selector it wrote.
     skipped_governed: set[int] = set()
     # Values the OLD model of a selector held that the apply did not write,
-    # journalled before the selector changed: put back after it.
+    # journaled before the selector changed: put back after it.
     orphans: set[int] = set()
     for record in records:
         in_scope = roots is None or address_under(record.address, roots)
@@ -835,9 +923,14 @@ def undo_from_journal(
     phase = (phases.start(PREVIEW_PHASE if dry_run else RESTORE_PHASE, len(walk),
                           writes=not dry_run) if walk else None)
     in_flight = False
+    stopped = False
     for record in walk:
         if in_flight:
             phase.finish_address(answered=True)
+        run.save()
+        if not dry_run and _stop_requested():
+            abort_reason, stopped = STOPPED_REASON, True
+            break
         phase.start_address(record.address)
         in_flight = True
         selector = governed_by.get(record.address)
@@ -932,14 +1025,17 @@ def undo_from_journal(
             description=f"undo: {record.description}",
             compute_value=_const(record.prior_value), stage=0,
         )
+        run.in_flight = (step, target, record)
         _written, pend, abort_reason = _restore(console, target, record, step)
+        run.in_flight = None
         if abort_reason is not None:
-            # The connection died on this address. Mirror `apply_plan`:
-            # drop the step rather than record a verdict for a write
-            # whose fate is genuinely unknown -- `abort_reason` says so
-            # in words, and inventing "reversed" or "did not land" here
-            # would be a claim nothing supports.
-            result.steps.remove(step)
+            # The connection died on this address. Mirror `apply_plan`: a
+            # reversal that never went out is dropped, and one that went out
+            # is kept as `unreadable` -- `abort_reason` says so in words, and
+            # inventing "reversed" or "did not land" here would be a claim
+            # nothing supports.
+            if _written is None:
+                result.steps.remove(step)
             break
         if pend is not None:
             pending.append(pend)
@@ -952,7 +1048,7 @@ def undo_from_journal(
     if restored_after_selector:
         verb = "would be" if dry_run else "were"
         result.warnings.append(
-            f"INFO {len(restored_after_selector)} value(s) {verb} put back after the selector "
+            f"NOTE {len(restored_after_selector)} value(s) {verb} put back after the selector "
             "that governs them, although the apply journal records them as skipped_no_change: "
             "the apply changed their selector, so the desk re-read them, and this journal "
             "was written by an older Atoo, which did not write such values. Restored to the prior value "
@@ -967,31 +1063,41 @@ def undo_from_journal(
 
     result.aborted = abort_reason is not None
     result.abort_reason = abort_reason
+    result.stopped = stopped
     if console is not None:
         result.replies_discarded = getattr(console, "replies_discarded", 0)
         result.replies_used = getattr(console, "replies_used", 0)
 
     if journal_path is not None and not dry_run:
-        # An ordinary apply journal, written by apply's own writer: that
-        # is what makes the undo undoable, and a redo needs no mechanism
-        # of its own. The refusals go in it too -- a record of what this
-        # run declined to touch is exactly as load-bearing as a record of
-        # what it wrote, and their statuses are outside WRITTEN_STATUSES
-        # so a redo reads them as "nothing was sent here".
-        rows = []
-        for step in result.steps:
-            if step.record is None:
-                step.record = _refusal_record(step)
-            rows.append(step.record)
-        _write_journal(journal_path, ApplyResult(
-            dry_run=False, writes=rows,
-            journal_path=journal_path, warnings=result.warnings,
-            aborted=result.aborted, abort_reason=result.abort_reason,
-            replies_discarded=result.replies_discarded, replies_used=result.replies_used,
-            scope={"undo_of": source_journal,
-                   **({"selection": result.selection} if result.selection else {})},
-        ))
+        _file_undo_journal(journal_path, result)
     return result
+
+
+def _file_undo_journal(journal_path: str, result: UndoResult, *, aborted: "bool | None" = None,
+                       abort_reason: "str | None" = None) -> None:
+    """Write an undo's journal: an ordinary apply journal, written by apply's
+    own writer -- that is what makes the undo undoable, and a redo needs no
+    mechanism of its own. The refusals go in it too -- a record of what this
+    run declined to touch is exactly as load-bearing as a record of what it
+    wrote, and their statuses are outside WRITTEN_STATUSES so a redo reads
+    them as "nothing was sent here". `aborted`/`abort_reason` override the
+    result's while the walk is still going (`_UndoRun.save`)."""
+    rows = []
+    for step in list(result.steps):
+        rows.append(step.record if step.record is not None else _refusal_record(step))
+    if aborted is None:
+        for step, row in zip(list(result.steps), rows):
+            step.record = row
+    _write_journal(journal_path, ApplyResult(
+        dry_run=False, writes=rows,
+        journal_path=journal_path, warnings=list(result.warnings),
+        aborted=result.aborted if aborted is None else aborted,
+        abort_reason=result.abort_reason if aborted is None else abort_reason,
+        stopped=result.stopped and aborted is None,
+        replies_discarded=result.replies_discarded, replies_used=result.replies_used,
+        scope={"undo_of": result.source_journal,
+               **({"selection": result.selection} if result.selection else {})},
+    ))
 
 
 #: What an unreversible step says when its value existed only under the model
@@ -1033,7 +1139,8 @@ def _restore_orphan(record: WriteRecord, selector: WriteRecord, console, dry_run
     )
     _written, pend, abort_reason = _restore(console, target, record, step)
     if abort_reason is not None:
-        result.steps.remove(step)
+        if _written is None:
+            result.steps.remove(step)
         result.aborted = True
         result.abort_reason = abort_reason
         return
@@ -1088,7 +1195,8 @@ def _restore_governed(record: WriteRecord, selector: WriteRecord, early, console
     )
     _written, pend, abort_reason = _restore(console, target, record, step)
     if abort_reason is not None:
-        result.steps.remove(step)
+        if _written is None:
+            result.steps.remove(step)
         result.aborted = True
         result.abort_reason = abort_reason
         return
@@ -1145,7 +1253,16 @@ def _restore(console, target: WriteTarget, record: WriteRecord, step: UndoStep):
             readback_source = "late_reply"
 
     if readback_reply is not None and readback_reply.is_socket_error:
-        return None, None, (
+        # Sent, its fate unknown: journaled as `unreadable`, as apply does, so the record of what went out is whole.
+        written = WriteRecord(
+            address=target.address, description=target.description,
+            value_type=target.value_type, method=method, ack=ack,
+            prior_value=record.intended_value, intended_value=value, readback_value=None,
+            status="unreadable", timestamp=timestamp)
+        step.record = written
+        step.verdict = REVERSAL_UNREADABLE
+        step.detail = "sent when the desk stopped answering; whether it landed is unknown"
+        return written, None, (
             f"{readback_reply.args[0] if readback_reply.args else 'socket error'} "
             f"(the reversal of {target.address} was sent -- whether it landed is unknown)")
 

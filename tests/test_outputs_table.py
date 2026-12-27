@@ -137,7 +137,7 @@ def _moved(rows: list[dict], **moves) -> list[dict]:
 def test_the_table_reads_the_sheet_and_the_desks_colours(show):
     body = show.get("/api/build/outputs-sheet").json()
     sheet = body["outputs_sheet"]
-    assert sheet["present"] and len(sheet["rows"]) == 147
+    assert sheet["present"] and len(sheet["rows"]) == 147 + 2  # and the two monitor rows
     assert sheet["rows"][0] == {"output": "LCL 1", "source": "Bus 9 L", "notes": ""}
     assert body["display"]["objects"]["Bus 9"]["colour"] == "pink"
     assert body["plan_behind"] is False
@@ -205,7 +205,7 @@ def test_a_show_with_no_outputs_csv_shows_the_plans_and_its_save_writes_one(show
     (show.directory / "plan.json").write_text(json.dumps(plan))
     body = show.get("/api/build/outputs-sheet").json()
     assert body["outputs_sheet"]["present"] is False
-    assert body["outputs_sheet"]["rows"] == body["derived"] and len(body["derived"]) == 147
+    assert body["outputs_sheet"]["rows"] == body["derived"] and len(body["derived"]) == 147 + 2
     r = show.post("/api/build/outputs-sheet/save", json={
         "expected_sha256": "", "expected_bundle": str(show.directory),
         "rows": body["outputs_sheet"]["rows"]})
@@ -222,7 +222,7 @@ def test_build_04_serves_the_table(show):
     bus tables no longer edit a socket."""
     js = show.get("/static/setup.js").text
     for wanted in ('fetch("/api/build/outputs-sheet")', '"/api/build/outputs-sheet/check"',
-                   '"/api/build/outputs-sheet/save"', 'id="plan-sockets-table"',
+                   '"/api/build/outputs-sheet/save"', 'id: "plan-sockets-table"',
                    "Save outputs.csv", "Add a socket", "data-out-toggle",
                    "This show has no outputs.csv yet -- these are ",
                    "the plan's outputs. Save writes outputs.csv, which will then take priority over ",

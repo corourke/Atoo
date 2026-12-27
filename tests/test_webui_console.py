@@ -196,7 +196,7 @@ def test_a_compact_plan_applies_to_a_rack_from_the_apply_screen(
     assert {d.address for d in apply_desk.made} == {RACK}
     assert apply_tests._writes(apply_desk) > 0
     [info] = [f for f in status["findings"] if f["code"] == "apply.cross-model"]
-    assert info["severity"] == "info"
+    assert info["severity"] == "note"
     assert "WING Compact" in info["message"] and "WING Rack" in info["message"]
     assert "Every socket the plan patches exists on this desk" in info["message"]
     assert status["result"]["model_check"]["desk_model"] == "wing-rack"

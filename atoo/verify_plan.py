@@ -45,7 +45,7 @@ from atoo.diagnostics import Diagnostic, Severity
 # since that path was retired it lives with the input list itself, which
 # is whose column format it is.
 from atoo.input_list import InputRow, InputRows, format_socket, parse_socket_spec as _parse_socket_spec
-from atoo import plan_compat
+from atoo import plan_outputs
 from atoo.plan_schema import PLAN_SCHEMA
 from atoo.schema_check import validate as validate_schema
 
@@ -113,11 +113,16 @@ class VerifyResult:
 
     @property
     def infos(self) -> list[Finding]:
-        """Notes: a choice was made where the conventions were silent
-        (`inferred.py`), or the conventions declared something nothing
-        uses. Never blocks, never even warns (an error of
-        judgement is not an error of patching)."""
+        """INFO: something that might need to go back into the plan, or be
+        checked. Never blocks."""
         return [f for f in self.findings if f.severity == Severity.INFO]
+
+    @property
+    def notes(self) -> list[Finding]:
+        """NOTE: a choice made where the conventions were silent
+        (`inferred.py`), and every other announcement or bit of context.
+        Never asks for anything."""
+        return [f for f in self.findings if f.severity == Severity.NOTE]
 
     @property
     def ok(self) -> bool:
@@ -132,18 +137,20 @@ class VerifyResult:
         `atoo verify` prints every one."""
         if not self.findings:
             return "VERIFIED: no findings. Plan is applicable."
-        infos = self.infos
-        held = [f for f in infos if finding_groups.is_build_detail(f)] if omit_details else []
+        notes = self.notes
+        held = [f for f in notes if finding_groups.is_build_detail(f)] if omit_details else []
         if held:
-            infos = [f for f in infos if f not in held]
+            notes = [f for f in notes if f not in held]
         head = f"{len(self.errors)} error(s), {len(self.warnings)} warning(s)"
         if self.infos:
-            head += f", {len(self.infos)} note(s)"
+            head += f", {len(self.infos)} info"
+        if self.notes:
+            head += f", {len(self.notes)} note(s)"
         if held:
             head += (f" ({len(held)} of them build details the build reported above, not "
                      "repeated -- `atoo verify` lists every one)")
         lines = [head, ""]
-        blocks = [block for block in (self.errors, self.warnings, infos) if block]
+        blocks = [block for block in (self.errors, self.warnings, self.infos, notes) if block]
         # One line per distinct message, naming the items it covers
         # (`finding_groups`, FR-X.15c); the counts above, and `findings`
         # itself, stay one per finding.
@@ -155,6 +162,8 @@ class VerifyResult:
             verdict = "BLOCKED: do not apply."
         elif self.warnings:
             verdict = "APPLICABLE: warnings only."
+        elif self.infos:
+            verdict = "APPLICABLE: INFO to review, no warnings."
         else:
             verdict = "APPLICABLE: notes only -- choices made where the conventions were silent."
         lines += ["", verdict]
@@ -199,18 +208,20 @@ def _check_structure(plan: dict, r: VerifyResult) -> bool:
     # object (a null, a list) reached `.get` in the checks below and
     # raised, breaking this function's never-raises contract. The schema
     # has already named it; stop here, as for a malformed channel.
-    for key, label in (("outputs", "output"), ("busses", "bus")):
+    for key, section_code, entry_code in (
+            ("outputs", "plan.outputs-not-an-object", "output.not-an-object"),
+            ("busses", "plan.busses-not-an-object", "bus.not-an-object")):
         section = plan.get(key)
         if section is None:
             continue
         if not isinstance(section, dict):
-            r.add(SEVERITY_ERROR, f"plan.{key}-not-an-object", f"plan.{key}",
+            r.add(SEVERITY_ERROR, section_code, f"plan.{key}",
                   "must be an object keyed by name")
             ok = False
             continue
         for name, entry in section.items():
             if not isinstance(entry, dict):
-                r.add(SEVERITY_ERROR, f"{label}.not-an-object", f"{key}[{name}]",
+                r.add(SEVERITY_ERROR, entry_code, f"{key}[{name}]",
                       f"must be an object, got {type(entry).__name__}")
                 ok = False
     for i, ch in enumerate(plan["channels"]):
@@ -249,7 +260,7 @@ def _check_strips(plan: dict, r: VerifyResult) -> None:
             continue
         if not 1 <= idx <= cap:
             r.add(SEVERITY_ERROR, "strip.index-out-of-range", where,
-                  f"{bank} {idx} does not exist -- a {facts.CONSOLE_MODEL} has {bank} 1..{cap}")
+                  f"{bank} {idx} does not exist -- every WING has {bank} 1..{cap}")
             continue
 
         key = (bank, idx)
@@ -342,7 +353,7 @@ def _report_colour_aliases(r: VerifyResult, code: str, aliased: dict[str, list[s
     for colour, names in sorted(aliased.items()):
         index = facts.colour_alias(colour)
         desk = facts.COLOUR_NAMES[index]
-        r.add(Severity.INFO, code, "plan",
+        r.add(Severity.NOTE, code, "plan",
               f"{colour!r} is the desk's {desk} ({index}): {', '.join(names)}. The desk has "
               f"no color called {colour!r}; Atoo used that name for {index} until the "
               f"desk was asked, so it still resolves. Say {desk!r} to use the desk's own word")
@@ -375,6 +386,16 @@ def _check_patch(plan: dict, r: VerifyResult, console_model: str | None) -> None
         if patch is None and _unpatched_if_available(ch):
             # Asked for "if available", and its socket was not: built
             # unpatched on purpose, and said by `_check_instructed`.
+            continue
+        sheet_off = (ch.get("source") or {}).get("unpatched") if isinstance(ch.get("source"),
+                                                                            dict) else None
+        if patch is None and sheet_off:
+            # `OFF` in the input list's patch column:
+            # the engineer's word, so it is said, not refused.
+            strip = f"{ch.get('bank') or 'ch'} {ch.get('channel')} {name!r}"
+            r.add(Severity.NOTE, "patch.off", where,
+                  f"{strip} is patched from nothing: {sheet_off} says OFF, so Apply sets its "
+                  "input to OFF")
             continue
         if not isinstance(patch, dict):
             r.add(SEVERITY_ERROR, "patch.missing", where, "channel has no patch object -- it is connected to nothing")
@@ -780,6 +801,12 @@ def _check_expansion_bays(plan: dict, r: VerifyResult) -> None:
     `reconcile.not-checked` above: a skipped check that announces itself
     rather than passing silently, because a clean verify that quietly
     omitted something is indistinguishable from one that checked it.
+
+    **A capture's reading is a measurement, not a claim** (item 6): a plan captured from a desk records what the desk said was in
+    each bay (`meta.fitted_bays`). A bay it read a card in is checked, and
+    nothing is said; one it read `NONE` in is a WARNING naming what the
+    plan patches there. With no reading, the unchecked bay is INFO: a
+    question for the apply preview, not something wrong with the plan.
     """
     used: dict[str, int] = {}
 
@@ -812,29 +839,86 @@ def _check_expansion_bays(plan: dict, r: VerifyResult) -> None:
         for dest in destinations:
             if not isinstance(dest, dict):
                 continue
-            for socket in plan_compat.output_patches(dest):
+            for socket in plan_outputs.output_patches(dest):
                 if isinstance(socket, dict):
                     note(socket.get("group"))
     for out in (plan.get("outputs") or {}).values():
-        for socket in plan_compat.output_patches(out):
+        for socket in plan_outputs.output_patches(out):
             if isinstance(socket, dict):
                 note(socket.get("group"))
 
     if not used:
         return
+    fitted = (plan.get("meta") or {}).get("fitted_bays") or {}
+    for group, count in sorted(used.items()):
+        reading = fitted.get(group)
+        if isinstance(reading, str) and facts.bay_is_empty(reading):
+            r.add(SEVERITY_WARNING, "patch.expansion-bay-empty", "plan",
+                  f"this plan uses the {group} bay ({facts.GROUP_ALIASES.get(group, group)}) "
+                  f"{count} time(s), and the desk it was captured from read nothing in it "
+                  f"({reading}): those channels and outputs would be silent",
+                  fix=f"fit the card or module, or repatch these to a group the desk has; "
+                      "`atoo apply` asks the desk again before writing")
+    unread = {group: count for group, count in used.items()
+              if not isinstance(fitted.get(group), str)}
+    if not unread:
+        return
     named = ", ".join(
         f"{group} ({facts.GROUP_ALIASES.get(group, group)}), {count} time(s)"
-        for group, count in sorted(used.items())
+        for group, count in sorted(unread.items())
     )
-    r.add(SEVERITY_WARNING, "patch.expansion-bay-not-checked", "plan",
-          f"this plan uses an expansion bay -- {named} -- and nothing here checked that the "
-          "console has anything in that slot. The bay can be empty and the console still "
-          "answers all 64 sockets, accepts the patch and reads it back unchanged, so the "
-          "channel would be silent with nothing reporting it",
+    r.add(Severity.NOTE, "patch.expansion-bay-not-checked", "plan",
+          f"this plan uses an expansion bay -- {named} -- and no reading of the desk says "
+          "what is in that slot, so it is checked when you preview the apply. The bay can be "
+          "empty and the console still answers all 64 sockets, accepts the patch and reads "
+          "it back unchanged, so the channel would be silent with nothing reporting it",
           fix="`atoo apply` reads /cards/$type and /$syscfg/opt_mod from the desk before "
-              "writing and refuses the plan if the bay is empty -- this cannot be checked "
-              "offline, so run the apply preview against the console you will use",
+              "writing and refuses the plan if the bay is empty, so run the apply preview "
+              "against the console you will use",
           issue=115)
+
+
+def stage_box_findings(plan: dict, devices: "dict | None" = None) -> list:
+    """The ERRORs `verify_plan` gives for sockets past the end of a stage
+    box, with `devices` (a desk's reading, `apply.read_aes50_devices`) in
+    place of the plan's own `meta.aes50_devices` when given: what a refused
+    apply preview puts in the findings."""
+    if devices is not None:
+        plan = {**plan, "meta": {**(plan.get("meta") or {}), "aes50_devices": devices}}
+    r = VerifyResult()
+    _check_stage_boxes(plan, r)
+    return r.findings
+
+
+def _check_stage_boxes(plan: dict, r: VerifyResult) -> None:
+    """A socket past the end of the stage box on its AES50 port, where the
+    plan records what the desk said is on each port (`meta.aes50_devices`,
+    from a capture). The desk lists 48 sockets on every
+    port and accepts a patch to any of them, so A 21 on an S16 is silent with
+    nothing reporting it: an ERROR, one per socket, naming what uses it.
+    `atoo apply` asks the desk again and refuses the same sockets."""
+    from atoo.apply import box_limits, box_sockets_missing
+
+    devices = (plan.get("meta") or {}).get("aes50_devices")
+    if not isinstance(devices, dict):
+        return
+    limits = box_limits(devices)
+    for row in box_sockets_missing(plan, devices):
+        port, n = row["socket"].split()
+        socket = f"{facts.GROUP_ALIASES.get(port, port)} {n}"
+        _device, inputs, outputs = limits[port]
+        name = re.match(r"channel '([^']*)'", row["what"])
+        if name and row["direction"] == "input":
+            where = f"channels[{name.group(1)}].patch"
+            message = (f"{row['what']} is patched from {socket}, which {row['box']} does not "
+                       f"have (it has {inputs} inputs), so it hears nothing")
+        else:
+            where = f"direct_outputs[{socket}]"
+            message = (f"{socket} is patched as an output, and {row['box']} does not have it "
+                       f"(it has {outputs} outputs), so nothing comes out of it")
+        r.add(SEVERITY_ERROR, "patch.past-stage-box", where, message,
+              fix="repatch it to a socket the box has, or take it out of the plan "
+                  "(an output's row in outputs.csv, a channel's patch in input.csv)")
 
 
 # --------------------------------------------------------------------------
@@ -982,7 +1066,7 @@ def _check_values(plan: dict, r: VerifyResult) -> None:
             idx = route.get("index")
             if not isinstance(idx, int) or isinstance(idx, bool) or not 1 <= idx <= facts.CAPACITY["main"]:
                 r.add(SEVERITY_ERROR, "value.main-index-out-of-range", f"channels[{name}].main_routes",
-                      f"Main {idx!r} does not exist -- a {facts.CONSOLE_MODEL} has Main 1..{facts.CAPACITY['main']}")
+                      f"Main {idx!r} does not exist -- every WING has Main 1..{facts.CAPACITY['main']}")
 
         # `bank` is the strip class here, and it is
         # load-bearing: a `ch` low band takes PEQ/SHV, an `aux` one also
@@ -1035,7 +1119,9 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
         cap = facts.CAPACITY[cap_key]
         if len(declared) > cap:
             r.add(SEVERITY_ERROR, "capacity.exceeded", f"plan.{cap_key}",
-                  f"plan declares {len(declared)} {label}s -- a {facts.CONSOLE_MODEL} has {cap}")
+                  f"plan declares {len(declared)} {label}s -- every WING has {cap}")
+
+    _check_index_duplicates(busses, dcas, mgrps, r)
 
     # Every name that actually joins a DCA/mute-group, from either kind of
     # member -- a channel (always could) or a bus (real shows
@@ -1063,6 +1149,7 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
                 r.add(SEVERITY_ERROR, "reference.dangling", f"channels[{name}].bus_sends",
                       f"sends to bus {send.get('bus')!r}, which the plan never declares")
 
+    monitored = _monitored(plan)
     for bus_name, bus in busses.items():
         where = f"busses[{bus_name}]"
         # A bus can state BOTH a main route AND a dedicated
@@ -1076,7 +1163,14 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
             destinations = [single] if single is not None else []
         # A bus that sends on to another bus or a Matrix
         # feeds something, even with no destination of its own.
-        if not destinations and not (bus or {}).get("bus_sends") \
+        listened = monitored.get(("BUS", (bus or {}).get("index")))
+        if not destinations and listened:
+            # A monitor output listens to it, so it reaches the
+            # phones or the monitor speakers with no output of its own.
+            r.add(Severity.NOTE, "output.monitor-source", where,
+                  f"Bus {bus['index']} '{bus_name}' is the source of the desk's "
+                  f"{_monitors_said(listened)}, so it needs no output")
+        elif not destinations and not (bus or {}).get("bus_sends") \
                 and not (bus or {}).get("matrix_sends"):
             # A WARNING, not an ERROR: a bus with no
             # output is a desk in working order, and one the engineer added
@@ -1107,9 +1201,8 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
                 # A dedicated output can itself fan out to
                 # several physical sockets -- `patches` (plural) is
                 # authoritative when non-empty; `patch` (singular)
-                # covers a plan that only set the one. plan_compat also
-                # reads the older `sockets`/`socket` spelling.
-                sockets = plan_compat.output_patches(dest)
+                # covers a plan that only set the one.
+                sockets = plan_outputs.output_patches(dest)
                 if not sockets:
                     r.add(SEVERITY_ERROR, "bus.unresolved-destination", dwhere,
                           f"destination is {dest.get('type')!r} but no physical socket was resolved")
@@ -1172,7 +1265,7 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
     for out in outputs.values():
         out = out or {}
         fed_by = out.get("fed_by") or {}
-        has_socket = bool(plan_compat.output_patches(out))
+        has_socket = bool(plan_outputs.output_patches(out))
         if out.get("kind") == "matrix" and fed_by.get("type") == "main" and has_socket:
             main_indices_reached_via_a_matrix.add(fed_by.get("index"))
     # The same, for a Main's own `matrix_sends`.
@@ -1181,17 +1274,26 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
             continue
         for send in out.get("matrix_sends") or []:
             target = outputs.get(send.get("matrix")) if isinstance(send, dict) else None
-            if isinstance(target, dict) and plan_compat.output_patches(target):
+            if isinstance(target, dict) and plan_outputs.output_patches(target):
                 main_indices_reached_via_a_matrix.add(out.get("index"))
 
     for out_name, out in outputs.items():
         where = f"outputs[{out_name}]"
         # A Main/Matrix can fan out to several physical sockets
         # at once -- `patches` (plural) is authoritative when non-empty;
-        # `patch` (singular) covers a plan that only ever set the one, and
-        # plan_compat reads the older `sockets`/`socket` spelling.
-        sockets = plan_compat.output_patches(out)
-        if not sockets:
+        # `patch` (singular) covers a plan that only ever set the one.
+        sockets = plan_outputs.output_patches(out)
+        group = {"main": "MAIN", "matrix": "MTX"}.get((out or {}).get("kind"))
+        monitors = monitored.get((group, (out or {}).get("index"))) if group else None
+        if not sockets and monitors:
+            # The desk listens to it on a monitor output -- the
+            # phones, or the monitor speakers -- so it reaches one with no
+            # socket, which is what such a Matrix is for.
+            label = facts.monitor_source_words(f"{group}.{out['index']}")
+            r.add(Severity.NOTE, "output.monitor-source", where,
+                  f"{label} '{out_name}' is the source of the desk's {_monitors_said(monitors)}, "
+                  "so it needs no socket")
+        elif not sockets:
             reached = ((out or {}).get("kind") == "main"
                        and (out or {}).get("index") in main_indices_reached_via_a_matrix)
             if not reached:
@@ -1207,12 +1309,18 @@ def _check_references(plan: dict, r: VerifyResult, console_model: str | None) ->
                 # is still never guessed: where a cable is plugged in is
                 # not a convention.
                 kind = (out or {}).get("kind")
-                message = ("nothing is patched from this output to a physical socket -- apply "
-                           "sets it up (its feed, level and processing) but routes it to no "
-                           "output socket")
+                # In the engineer's words: it never reaches an output, by
+                # any path.
                 if kind == "matrix":
-                    message += (" -- right when the Matrix is used inside the desk, for example "
-                                "as the phones or monitor source")
+                    message = ("never reaches an output: the Matrix is patched to no physical "
+                               "socket, and a Matrix feeds nothing else, so what it carries is "
+                               "heard nowhere -- right only when the desk uses it inside, for "
+                               "example as the phones or monitor source. Apply still sets its "
+                               "feed, level and processing")
+                else:
+                    message = ("never reaches an output: the Main is patched to no physical "
+                               "socket, and it feeds no Matrix that reaches one. Apply still "
+                               "sets its level and processing")
                 fix = "state a \"patch\" for it if it should reach a socket"
                 # A Main with no `index` cannot be matched to a Matrix fed
                 # from "Main N" -- the real cause, when one exists. `build`
@@ -1315,6 +1423,38 @@ def _report_output_index_duplicates(outputs: dict, r: VerifyResult) -> None:
               f"meant for the other {label} never reaches a jack",
               fix=f"give each its own {label} number, or drop the \"index\" from all but one "
                   "and rebuild -- build numbers an unnumbered output from the free slots")
+
+
+def _check_index_duplicates(busses: dict, dcas: dict, mgrps: dict, r: VerifyResult) -> None:
+    """Two busses, DCAs or mute groups at one console number.
+
+    Apply writes each by its `index`: two busses at index 2 both write
+    `/bus/2`, and every send to either lands on the one bus, so one of them
+    does not exist on the desk. That is a physical setting that cannot work,
+    so it is an error naming every one that claims the number -- the same
+    rule as `output.index-duplicated`. A built plan numbers them itself; this
+    is a hand-edited `plan.json`, or an index the allocator gave an
+    unnumbered entry that a numbered sibling already held."""
+    for code, label, declared, path in (
+        ("bus.index-duplicated", "bus", busses, "busses"),
+        ("group.index-duplicated", "DCA", dcas, "dcas"),
+        ("group.index-duplicated", "mute group", mgrps, "mute_groups"),
+    ):
+        holders: dict[int, list[str]] = {}
+        for name, entry in declared.items():
+            index = entry.get("index") if isinstance(entry, dict) else None
+            if isinstance(index, int) and not isinstance(index, bool):
+                holders.setdefault(index, []).append(name)
+        for index, names in sorted(holders.items()):
+            if len(names) < 2:
+                continue
+            named = ", ".join(repr(n) for n in names)
+            r.add(SEVERITY_ERROR, code, f"{path}[{names[1]}]",
+                  f"{len(names)} {label}s state {label} {index} -- {named} -- and the desk has "
+                  f"one {label} {index}. Apply would write every one of them there, so only one "
+                  "of them would exist on the desk",
+                  fix=f"give each its own {label} number, or drop the \"index\" from all but "
+                      "one and rebuild")
 
 
 def _check_output_socket(socket: dict, where: str, r: VerifyResult,
@@ -1550,6 +1690,14 @@ _OFF_MAIN_BY_NAME = re.compile(
     r"(?<![a-z])(click|clk|guide|gd|talkback|talk ?back|tb|comms?)(?![a-z])", re.I)
 
 
+#: A bus named for a broadcast, stream or recording mix:
+#: a channel sent only to one that reaches an output socket is meant for that
+#: feed, not the house -- the same domain knowledge as click and talkback.
+_BROADCAST_BUS_BY_NAME = re.compile(
+    r"(?<![a-z])(broadcast|bcast|stream|streaming|live ?stream|record|recording|video)(?![a-z])",
+    re.I)
+
+
 def _stays_off_main(ch: dict) -> bool:
     source = ch.get("source") or {}
     return any(_OFF_MAIN_BY_NAME.search(str(text or ""))
@@ -1568,9 +1716,18 @@ def _check_channels_reach_main(plan: dict, r: VerifyResult) -> None:
     along. A bus feeding only a Matrix does not count; a Matrix is an output,
     not the Main mix.
 
+    A channel's own audible send to a Matrix that reaches an output socket
+    (`matrix_sends`) counts: an aux sent straight to the PA's Matrices is
+    in the house sound, though it is on no Main. Where
+    it is not, the warning names the busses and Matrices it does send to.
+
     Quiet for a click, guide or talkback strip, recognised by name
     (`_OFF_MAIN_BY_NAME`): the domain knowledge keeps click and guide off
-    Main, and talkback belongs to the stage. Quiet too for a channel
+    Main, and talkback belongs to the stage. An INFO instead
+    (`routing.broadcast-only`) for a channel whose every send
+    goes to a bus named for a broadcast, stream or recording mix
+    (`_BROADCAST_BUS_BY_NAME`) that reaches an output socket: it is meant
+    for that feed, not the house. Quiet too for a channel
     `routing.channel-reaches-nothing` already reports, which says more.
     A bus feeding a Main that nothing sends to is not a finding here."""
     busses = plan.get("busses") or {}
@@ -1589,6 +1746,38 @@ def _check_channels_reach_main(plan: dict, r: VerifyResult) -> None:
         level = send.get("level_db")
         return level is None or (isinstance(level, (int, float)) and level > facts.MINUS_INF_DB)
 
+    matrices = {key: entry for key, entry in (plan.get("outputs") or {}).items()
+                if isinstance(entry, dict) and entry.get("kind") == "matrix"}
+
+    def reaches_socket(matrix_name) -> bool:
+        entry = matrices.get(matrix_name) if isinstance(matrix_name, str) else None
+        return bool(entry) and any(isinstance(p, dict) and p.get("sockets")
+                                   for p in plan_outputs.output_patches(entry))
+
+    def bus_sockets(bus_name) -> str:
+        """The output sockets a bus goes out on, in words ("AUX 5-6, LCL 3-4");
+        empty when it reaches none."""
+        from atoo.sheets import _socket_runs
+
+        bus = busses.get(bus_name) if isinstance(bus_name, str) else None
+        if not isinstance(bus, dict):
+            return ""
+        dests = bus.get("destinations") or ([bus["destination"]] if bus.get("destination") else [])
+        patches = [p for d in dests if isinstance(d, dict) and d.get("type") != "main"
+                   for p in plan_outputs.output_patches(d)
+                   if isinstance(p, dict) and p.get("sockets")]
+        return _socket_runs(patches).replace("; ", ", ")
+
+    def broadcast_only(sends: list, to_matrix: list) -> "list[tuple[str, str]] | None":
+        """`[(bus, its sockets)]` when every send goes to a bus named for a
+        broadcast, stream or recording mix that reaches an output socket."""
+        if not sends or to_matrix:
+            return None
+        found = [(str(s.get("bus")), bus_sockets(s.get("bus"))) for s in sends]
+        if all(_BROADCAST_BUS_BY_NAME.search(bus) and where for bus, where in found):
+            return list(dict.fromkeys(found))
+        return None
+
     reaches_nothing = {f.where for f in r.findings if f.code == "routing.channel-reaches-nothing"}
     for ch in plan.get("channels") or []:
         if not isinstance(ch, dict) or ch.get("main_routes"):
@@ -1596,23 +1785,46 @@ def _check_channels_reach_main(plan: dict, r: VerifyResult) -> None:
         sends = [s for s in ch.get("bus_sends") or [] if isinstance(s, dict)]
         if any(feeds_main(s.get("bus")) and audible(s) for s in sends):
             continue
+        to_matrix = [s for s in ch.get("matrix_sends") or [] if isinstance(s, dict)]
+        if any(reaches_socket(s.get("matrix")) and audible(s) for s in to_matrix):
+            continue
         name = ch.get("name")
         where = f"channels[{name}]"
         if where in reaches_nothing or _stays_off_main(ch):
             continue
         strip = f"{ch.get('bank') or 'ch'} {ch.get('channel')} {name!r}"
+        feed = broadcast_only(sends, to_matrix)
+        if feed:
+            r.add(Severity.INFO, "routing.broadcast-only", where,
+                  f"{strip} is not in the front-of-house mix; it goes to "
+                  + ", ".join(f"{bus!r} ({sockets})" for bus, sockets in feed)
+                  + " -- a broadcast, stream or recording mix by its name")
+            continue
         to_main = [s for s in sends if feeds_main(s.get("bus"))]
-        if to_main:
-            why = (f"its sends into busses that feed a Main ("
-                   f"{', '.join(str(s.get('bus')) for s in to_main)}) are all the way down (-144 dB)")
+        to_house = [s for s in to_matrix if reaches_socket(s.get("matrix"))]
+        if to_main or to_house:
+            names = [str(s.get("bus")) for s in to_main] + [str(s.get("matrix"))
+                                                             for s in to_house]
+            why = (f"its sends into {'busses that feed a Main' if to_main else ''}"
+                   f"{' and ' if to_main and to_house else ''}"
+                   f"{'Matrices that reach an output' if to_house else ''} "
+                   f"({', '.join(names)}) are all the way down (-144 dB)")
         else:
-            why = (f"it sends only to busses that feed no Main "
-                   f"({', '.join(str(s.get('bus')) for s in sends)})")
+            parts = []
+            if sends:
+                parts.append(f"busses that feed no Main ({', '.join(str(s.get('bus')) for s in sends)})")
+            if to_matrix:
+                parts.append(f"Matrices that reach no output socket "
+                             f"({', '.join(str(s.get('matrix')) for s in to_matrix)})")
+            why = ("it sends only to " + " and ".join(parts) if parts
+                   else "it sends to no bus and no Matrix")
         r.add(SEVERITY_WARNING, "routing.channel-misses-main", where,
               f"{strip} reaches no Main: it has no Main route, and {why}, so it is not "
               f"in the front-of-house mix",
-              fix="route it to a Main or send it into a bus that feeds one, or confirm it "
-                  "is meant for the stage only")
+              fix="route it to a Main or send it into a bus that feeds one; a channel meant "
+                  "only for a broadcast, stream or recording mix is said at INFO when the bus "
+                  "it goes to is named for one (Broadcast, Stream, Record, Video) and reaches "
+                  "an output socket")
 
 
 def _unpatched_if_available(ch: dict) -> bool:
@@ -1706,7 +1918,7 @@ def _check_instructed(ch: dict, r: VerifyResult, layers, holders=None) -> None:
               f"Left unpatched ({source.get('condition')}): {taken}",
               fix="confirm it is wanted, and patch it at soundcheck, or free the socket")
         return
-    patch = ch.get("patch") or {}
+    patch = inferred.channel_patch(ch)
     first = (patch.get("sockets") or [None])[0]
     if (patch.get("group"), first) not in stated:
         r.add(SEVERITY_ERROR, "patch.contradicts-instructions", f"{where}.patch",
@@ -1733,7 +1945,7 @@ def _check_instructed(ch: dict, r: VerifyResult, layers, holders=None) -> None:
         socks = patch.get("sockets") or []
         at = format_socket(patch.get("group"), first) + (
             f"-{socks[-1]}" if len(socks) > 1 else "")
-        r.add(Severity.INFO, "reconcile.from-instructions", where,
+        r.add(Severity.NOTE, "reconcile.from-instructions", where,
               f"{strip} is not on the input list; built because {said} {quote!r}, "
               f"on {at} as it states")
         return
@@ -1834,7 +2046,7 @@ def rows_for_a_change(plan: dict, rows: list[InputRow], *, changed=()
                 row = by_norm[key]
                 if ch.get("name") in changed and row.patch:
                     stated = _parse_socket_spec(row.patch)
-                    here = ch.get("patch") or {}
+                    here = inferred.channel_patch(ch)
                     if stated is None or stated[0] != here.get("group") \
                             or stated[1] not in (here.get("sockets") or []):
                         set_aside.append(str(ch.get("name")))
@@ -1918,7 +2130,7 @@ def _check_reconciliation(plan: dict, rows: list[InputRow], r: VerifyResult,
     # invented source, as for `source.input`.
     for ch in plan["channels"]:
         source = ch.get("source") or {}
-        patch = ch.get("patch") or {}
+        patch = inferred.channel_patch(ch)
         sockets = patch.get("sockets") or []
         if not source.get("stereo") or len(sockets) != 2:
             continue
@@ -2028,7 +2240,7 @@ def _check_stated_socket(ch: dict, row: InputRow, user_jacks, r: VerifyResult) -
               "for this row could not be checked against it")
         return
     group, n = stated
-    patch = ch.get("patch") or {}
+    patch = inferred.channel_patch(ch)
     if (group, n) not in channel_jacks(ch, user_jacks):
         r.add(SEVERITY_ERROR, "patch.contradicts-input-list", f"channels[{ch.get('name')}].patch",
               f"plan patches to {patch.get('group')} {patch.get('sockets')}, but the input list says "
@@ -2087,11 +2299,25 @@ def _check_captured_mix(plan: dict, r: VerifyResult) -> None:
     from atoo.inferred import plan_states_the_mix
 
     if not plan_states_the_mix(plan):
-        r.add(Severity.INFO, "capture.mix-left-to-desk", "plan",
+        r.add(Severity.NOTE, "capture.mix-left-to-desk", "plan",
               "this plan was captured from a desk and states no faders, mutes or send "
               "levels: `atoo apply` leaves them as the desk has them, does not reset the "
               "desk to initialized and does not unpatch the strips it does not hold, so "
               "applied back to the desk it came from it changes nothing")
+
+
+def _check_made_from(plan: dict, r: VerifyResult) -> None:
+    """`meta.made_from` decides whether a plan is captured or built; its send levels are the old way of telling, kept as a check. A
+    WARNING where the two disagree: the field still decides, and the desk
+    works either way, but a plan that says one thing and reads as the other
+    was edited by hand or made by something that did not say."""
+    from atoo import made_from
+
+    said = made_from.disagreement(plan)
+    if said:
+        r.add(SEVERITY_WARNING, "plan.made-from-disagrees", "meta.made_from", said,
+              fix="set meta.made_from to what the plan is ('built', or 'desk' or 'snap' for a "
+                  "capture), or rebuild it")
 
 
 def _check_sheet_columns(plan: dict, rows: list[InputRow], r: VerifyResult) -> None:
@@ -2415,7 +2641,7 @@ def _check_bus_presets(plan: dict, library, r: VerifyResult) -> None:
             if not isinstance(engine, int) or engine not in legal:
                 what = (f"FX{engine} cannot hold {model} (only engines "
                         f"{fx_engines.engine_range_text(legal)} offer it)"
-                        if isinstance(engine, int) and 1 <= engine <= 16
+                        if isinstance(engine, int) and 1 <= engine <= facts.FX_SLOTS
                         else f"there is no engine FX{engine}")
                 r.add(SEVERITY_ERROR, "fx.engine-not-offered", where,
                       f"{owner}: {what}",
@@ -2456,11 +2682,11 @@ def _check_bus_presets(plan: dict, library, r: VerifyResult) -> None:
     if processing:
         # A mix bus's preset carries processing and no effect, so without
         # this line verify would say nothing about what it writes.
-        r.add(Severity.INFO, "preset.bus-expanded", "plan",
+        r.add(Severity.NOTE, "preset.bus-expanded", "plan",
               f"{len(processing)} bus(ses) carry a bus preset's processing, written at the "
               f"processing stage and read back like every other write: " + ", ".join(processing))
     if summary:
-        r.add(Severity.INFO, "fx.inserts", "plan",
+        r.add(Severity.NOTE, "fx.inserts", "plan",
               f"{len(summary)} FX insert(s) are loaded and switched on, each read back: "
               + "; ".join(summary))
 
@@ -2514,7 +2740,7 @@ def _check_expanded_presets(channels: list[dict], library, r: VerifyResult) -> N
                   f"written: " + "; ".join(refused))
         if won:
             # A plan edited by hand can hold both; build never writes one.
-            r.add(Severity.INFO, "preset.overridden", where,
+            r.add(Severity.NOTE, "preset.overridden", where,
                   f"the plan's own processing is written at {', '.join(won)} instead of the "
                   f"value the preset {preset!r} carries there -- the plan wins")
         written = len(leaves) - len(refused) - len(won)
@@ -2543,7 +2769,7 @@ def _check_expanded_presets(channels: list[dict], library, r: VerifyResult) -> N
                               "library's current values")
 
     if summary:
-        r.add(Severity.INFO, "preset.expanded", "plan",
+        r.add(Severity.NOTE, "preset.expanded", "plan",
               f"{len(summary)} channel(s) carry a preset's values, written at the processing "
               f"stage and read back like every other write: " + ", ".join(summary))
 
@@ -2613,6 +2839,22 @@ def resolve_console_model(plan: dict, console_model: str | None = None) -> str |
     return None
 
 
+def _monitored(plan: dict) -> dict[tuple[str, int], list[int]]:
+    """`{("MTX", 4): [1]}`: the Main, Matrix, Bus or Aux each monitor output
+    listens to, as the plan's `monitors` says."""
+    found: dict[tuple[str, int], list[int]] = {}
+    for monitor, value in sorted((plan.get("monitors") or {}).items()):
+        m = facts.MONITOR_SOURCE_RE.match(str(value or ""))
+        if m and monitor in ("1", "2"):
+            found.setdefault((m.group(1), int(m.group(2))), []).append(int(monitor))
+    return found
+
+
+def _monitors_said(monitors: list[int]) -> str:
+    """`monitor 1 (the phones) and monitor 2 (the monitor speakers)`."""
+    return " and ".join(f"monitor {m} ({facts.MONITOR_WORDS[m]})" for m in monitors)
+
+
 def verify_plan(plan: dict, rows: list[InputRow] | None = None, *,
                 presets=None, console_model: str | None = None,
                 layers=None) -> VerifyResult:
@@ -2646,9 +2888,25 @@ def verify_plan(plan: dict, rows: list[InputRow] | None = None, *,
     # The schema first. A document that is not a plan makes every finding
     # below noise, and "not a field this format has" is a far more useful
     # message than whatever a later check would say about a typo'd key.
-    # Checked as `plan_compat` reads it: a plan built
-    # names an output's patch `socket`, and that is not a schema error.
-    for violation in validate_schema(plan_compat.normalise_plan(plan), PLAN_SCHEMA):
+    # A key a plan used before 2026-09-28 is said for what it is, once, with
+    # the way out: nothing reads it, so the patch it holds is
+    # not on the desk until the plan is rebuilt or the key renamed.
+    stale = plan_outputs.old_keys(plan)
+    for where, old, new in stale:
+        r.add(SEVERITY_ERROR, "plan.old-patch-key", where,
+              f"`{old}` is what plans called `{new}` before 2026-09-28, and nothing reads "
+              f"it now, so the patch it holds cannot be read: rebuild the plan, or rename "
+              f"`{old}` to `{new}` in plan.json",
+              fix=f"rebuild the plan, or rename `{old}` to `{new}` in plan.json")
+    # The schema's own line for the same key (or for the destination it
+    # makes match no shape) would say it twice, less usefully.
+    said = set()
+    for where, old, _new in stale:
+        dotted = "plan." + re.sub(r"^(outputs|busses)\[(.*?)\]", r"\1.\2", where)
+        said |= {dotted, f"{dotted}.{old}"}
+    for violation in validate_schema(plan, PLAN_SCHEMA):
+        if violation.split(": ", 1)[0] in said:
+            continue
         r.add(SEVERITY_ERROR, "schema", "plan", violation)
 
     if not _check_structure(plan, r):
@@ -2679,7 +2937,9 @@ def verify_plan(plan: dict, rows: list[InputRow] | None = None, *,
     _check_alt_patch(plan, r, resolved)
     _check_user_sources(plan, r, resolved)
     _check_captured_mix(plan, r)
+    _check_made_from(plan, r)
     _check_expansion_bays(plan, r)
+    _check_stage_boxes(plan, r)
     _check_values(plan, r)
     _check_references(plan, r, resolved)
     _check_send_references(plan, r)

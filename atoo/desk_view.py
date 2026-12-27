@@ -120,7 +120,12 @@ def colour_name(index: object) -> "str | None":
 
 def plan_faces(plan: "dict | None") -> dict[tuple[str, int], dict]:
     """`{(kind, n): {"name": ..., "colour": ...}}` for every strip the plan
-    writes a name or a colour to, from the write targets themselves."""
+    writes a name or a colour to, from the write targets themselves -- and
+    for every channel and aux the plan has, whatever it writes: a captured channel the desk named on its input socket
+    (`name_on: "socket"`) writes no strip name, and with no colour either
+    it would be drawn as a strip not in the plan. Its tile shows the name
+    the desk shows, the socket's; a channel captured with no name at all
+    (`name_on: "none"`) is in the plan with no name."""
     from atoo import apply as apply_module
 
     if not isinstance(plan, dict):
@@ -146,6 +151,16 @@ def plan_faces(plan: "dict | None") -> dict[tuple[str, int], dict]:
             face["name"] = value if isinstance(value, str) else None
         else:
             face["colour"] = colour_name(value)
+    for channel in plan.get("channels") or []:
+        if not isinstance(channel, dict):
+            continue
+        bank, n = channel.get("bank") or "ch", channel.get("channel")
+        if bank not in ("ch", "aux") or not isinstance(n, int) or not 1 <= n <= facts.CAPACITY[bank]:
+            continue
+        face = faces.setdefault((bank, n), {"name": None, "colour": None})
+        if face["name"] is None and channel.get("name_on") != "none" \
+                and isinstance(channel.get("name"), str):
+            face["name"] = channel["name"]
     return faces
 
 
@@ -192,6 +207,28 @@ def _desk_name(value: object) -> "str | None":
     return None if _FACTORY_NAME_RE.match(value.strip()) else value
 
 
+#: The strips a plan key's objects are drawn on (`amend.FieldEdit.key`).
+_EDIT_KINDS: dict[str, tuple[str, ...]] = {
+    "channels": ("ch", "aux"), "busses": ("bus",), "outputs": ("main", "mtx"),
+    "dcas": ("dca",), "mute_groups": ("mgrp",),
+}
+
+
+def _edited_strip(edit, after: dict) -> "tuple[str, int] | None":
+    """The strip a field edit is to: its slot ("ch:12") when it has one,
+    else the one strip of its kind the plan names as the edit's object."""
+    if not getattr(edit, "writes", True):
+        return None
+    bank, _, number = str(getattr(edit, "slot", None) or "").partition(":")
+    if number.isdigit():
+        return strip_of(f"/{bank}/{number}")
+    name = str(getattr(edit, "name", "") or "").strip().casefold()
+    kinds = _EDIT_KINDS.get(getattr(edit, "key", ""), ())
+    found = [key for key, face in after.items()
+             if key[0] in kinds and str(face.get("name") or "").strip().casefold() == name]
+    return found[0] if len(found) == 1 else None
+
+
 def patch_desk(occupancy: list, faces: dict[str, object], amendment=None) -> dict:
     """The desk as the occupancy read and `faces` found it, with what
     `amendment` (an `amend.Amendment`, or None) adds, edits and frees."""
@@ -227,6 +264,13 @@ def patch_desk(occupancy: list, faces: dict[str, object], amendment=None) -> dic
             if number.isdigit():
                 released.add((bank, int(number)))
         after = plan_faces(amendment.effective_plan)
+        # An edit is to an object, wherever its addresses are: one that moves
+        # where a bus or an output goes out writes the sockets (`/io/out/...`),
+        # not the strip, and is still an edit of that strip.
+        for edit in getattr(amendment, "edits", None) or []:
+            where = _edited_strip(edit, after)
+            if where is not None and where not in new:
+                edited.add(where)
 
     def strip(kind: str, n: int) -> dict:
         base = f"/{kind}/{n}"
@@ -277,3 +321,98 @@ def patch_desk(occupancy: list, faces: dict[str, object], amendment=None) -> dic
                        "unknown": sum(1 for s in flat if s["state"] == "unknown"),
                        "new": len(new), "edit": len(edited), "moved": len(moved),
                        "released": len(released)}}
+
+
+#: The plan's own word for an object, as a verify finding names it
+#: (`busses[Wedge 1]`), and the strips that object can be.
+_PLAN_KINDS = {"channels": ("ch", "aux"), "busses": ("bus",), "outputs": ("main", "mtx"),
+               "dcas": ("dca",), "mute_groups": ("mgrp",)}
+_NAMED = re.compile(r"\b(channels|busses|outputs|dcas|mute_groups)\[([^\]]+)\]")
+
+
+def _errors_on_strips(drawing: dict, errors: list[dict]) -> dict[str, list[str]]:
+    """Each error, under every strip it names: `busses[Wedge 1]` and
+    `outputs[Matrix 1]` in its place or its words put it on both strips. A
+    name two strips of the kinds share is not guessed at."""
+    by_name: dict[tuple[str, str], list[str]] = {}
+    for section in drawing.get("sections") or []:
+        for strip in section.get("strips") or []:
+            if strip.get("name") and strip.get("key"):
+                by_name.setdefault((section["kind"], strip["name"]), []).append(strip["key"])
+    found: dict[str, list[str]] = {}
+    for error in errors:
+        text = f"{error.get('where') or ''} {error.get('message') or ''}"
+        keys = []
+        for plural, name in _NAMED.findall(text):
+            hits = [k for kind in _PLAN_KINDS[plural] for k in by_name.get((kind, name), [])]
+            if len(hits) == 1 and hits[0] not in keys:
+                keys.append(hits[0])
+        for key in keys:
+            found.setdefault(key, []).append(str(error.get("message") or ""))
+    return found
+
+
+def patch_tiles(drawing: dict, records: "list[dict] | None",
+                errors: "list[dict] | None" = None) -> dict:
+    """Give a Patch preview's drawing what a full preview's has: a `key` on
+    every strip and `tiles`, so each tile opens Detail with its rows, now and
+    after (`preview_detail.detail`, from the preview journal's rows -- or, for
+    a change the pre-flight refused, its planned writes, with `errors`, the
+    verify errors, put on the strips they name).
+
+    A full preview draws the sockets as tiles of their own. A patch's drawing
+    has only the strips, so a socket row written for a strip (a bus's output
+    taken off, a channel's source) is shown under that strip, headed by the
+    socket: what an engineer clicking MON1 is asking is where MON1 went."""
+    from atoo import preview_detail
+
+    faces: dict[tuple[str, int], dict] = {}
+    for section in drawing.get("sections") or []:
+        for strip in section.get("strips") or []:
+            strip["key"] = f"{section['kind']}/{strip['n']}"
+            if strip.get("name"):
+                faces[(section["kind"], int(strip["n"]))] = {"name": strip["name"],
+                                                             "colour": strip.get("colour")}
+    records = list(records or [])
+    tiles = preview_detail.detail(records, faces)
+    by_address = {str(r.get("address") or ""): r for r in records}
+    for key in [k for k in tiles if k.startswith(("in/", "out/"))]:
+        socket_tile = tiles.pop(key)
+        for row in socket_tile["rows"]:
+            where = _socket_owner(by_address.get(row["address"]) or {}, faces)
+            owner = tiles.setdefault(f"{where[0]}/{where[1]}" if where else key, {
+                "rows": [], "changes": 0, "same": 0, "presets": [], "links": []})
+            owner["rows"].append(row)
+            owner["changes" if row["changes"] else "same"] += 1
+    for tile in tiles.values():
+        # A strip's own fields first, then its sockets, as the desk lists them.
+        tile["rows"].sort(key=lambda r: r["address"].startswith("/io/"))
+        tile["links"] = [link for link in tile["links"]
+                         if not link["key"].startswith(("in/", "out/"))]
+    # A refused change's verify errors, on the strips they
+    # name: the tile is marked, and its Detail says why.
+    for key, messages in _errors_on_strips(drawing, errors or []).items():
+        tile = tiles.setdefault(key, {"rows": [], "changes": 0, "same": 0, "presets": [],
+                                      "links": []})
+        tile["errors"] = messages
+        for section in drawing.get("sections") or []:
+            for strip in section.get("strips") or []:
+                if strip.get("key") == key:
+                    strip["errors"] = len(messages)
+    drawing["tiles"] = tiles
+    return drawing
+
+
+def _socket_owner(record: dict, faces: dict) -> "tuple[str, int] | None":
+    """The strip a socket row is written for: by its description's strip
+    (`bus 1 (MON1): ...`), else by the object's name in it (`output 'MAIN
+    OUT' ...`, `mtx 1 (MAIN OUT)`) when one strip carries that name."""
+    from atoo import preview_detail
+
+    where = preview_detail._owner(record, faces)
+    if where is not None:
+        return where
+    head = str(record.get("description") or "").split(":", 1)[0]
+    named = [key for key, face in faces.items()
+             if face.get("name") and re.search(r"['(]" + re.escape(face["name"]) + r"['),]", head)]
+    return named[0] if len(named) == 1 else None

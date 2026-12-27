@@ -172,7 +172,7 @@ def test_the_label_is_the_name_the_desk_shows_else_the_plans():
 
 def test_cv022_says_which_busses_were_taken_and_how_many_talkback_reaches():
     [note] = talkback_monitors_note_findings(_desk(a=(1, 3)), PLAN)
-    assert (note.rule_id, note.severity) == ("CV022", Severity.INFO)
+    assert (note.rule_id, note.severity) == ("CV022", Severity.NOTE)
     assert note.message == (
         'Talkback reaches 2 of the 3 monitor mixes the plan builds: BUS 1 "Drummer", BUS 2 '
         '"Keys", BUS 3 "Guitar". A bus is taken for a monitor mix when the plan feeds it to an '
@@ -263,7 +263,7 @@ def test_audit_plan_on_the_command_line_names_the_missing_mix(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "[WARNING] CV021 Talkback Misses A Monitor Mix" in out
     assert 'not BUS 2 "Keys"' in out
-    assert "[INFO] CV022 Monitor Mixes Talkback Was Checked Against" in out
+    assert "[NOTE] CV022 Monitor Mixes Talkback Was Checked Against" in out
 
 
 def test_without_a_plan_the_audit_does_not_say_it(tmp_path, capsys):

@@ -231,8 +231,8 @@ def _two_of_each_output() -> dict:
     plan = applied_plan()
     plan["outputs"]["Matrix 2"] = {"kind": "matrix", "index": 2,
                                    "fed_by": {"type": "main", "index": 1},
-                                   "socket": {"group": "LCL", "sockets": [5, 6], "stated": True}}
-    plan["outputs"]["Main 2"] = {"kind": "main", "index": 2, "socket": None}
+                                   "patch": {"group": "LCL", "sockets": [5, 6], "stated": True}}
+    plan["outputs"]["Main 2"] = {"kind": "main", "index": 2, "patch": None}
     return plan
 
 

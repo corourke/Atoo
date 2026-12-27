@@ -70,7 +70,7 @@ def test_the_festival_rows_haiku_left_out_by_bare_name_are_built():
     assert set(HAIKU_LEFT_OUT) <= _names(plan)
     assert plan["unassigned_inputs"] == []
     built = [f for f in findings if f.code == "reply.row-built"]
-    assert len(built) == 14 and all(f.severity.name == "INFO" for f in built)
+    assert len(built) == 14 and all(f.severity.name == "NOTE" for f in built)
     assert "left it out without a quote saying so" in built[0].message
     assert any("14 row(s) named with no quote" in n["text"] for n in plan["notes"])
     # The added rows take the group the reply used, after its own rows,

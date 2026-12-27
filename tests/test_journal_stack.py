@@ -86,17 +86,36 @@ def test_entries_are_time_ordered_across_kinds(tmp_path):
     assert [w["address"] for w in first_amend["writes"]] == ["/ch/21/name"]
 
 
+def _aborted_apply_journal(path: Path) -> Path:
+    """A real `apply_plan` run that loses the connection partway, journaled
+    by apply's own writer: `aborted` is the writer's, not set by hand (the hand-set flag is how these tests passed while the writer
+    never wrote it)."""
+    from atoo.apply import _build_write_targets, apply_plan
+    from tests.test_apply import compiled
+    from tests.test_undo import DeskConsole
+
+    plan = compiled("smallband")
+    console = DeskConsole({})
+    targets, _ = _build_write_targets(plan, True)
+    for t in targets:
+        console.state[t.address] = ("", "s") if t.value_type == "s" else (0, t.value_type)
+    from atoo.console import OscReply
+    victim = targets[12].address
+    console.get_overrides[victim] = (1, OscReply(
+        address=victim, typetag="SOCKET_ERROR", args=["OSError: [Errno 65] No route to host"]))
+    result = apply_plan(plan, console, dry_run=False, journal_path=str(path))
+    assert result.aborted
+    return path
+
+
 def test_an_aborted_runs_journal_goes_on_the_stack_too(tmp_path):
     """`undo.py`'s docstring: a partial journal "is the most important one
     to be able to reverse -- it is the one nobody planned for"."""
-    partial = write_journal(tmp_path / "apply-journal.json",
-                            row("/ch/1/name", "", "Kick"))
-    payload = json.loads(partial.read_text())
-    payload["aborted"] = True
-    partial.write_text(json.dumps(payload))
+    partial = _aborted_apply_journal(tmp_path / "apply-journal.json")
 
     entry = journal_stack.record(tmp_path, "apply", partial)
     assert journal_stack.top(tmp_path).id == entry.id
+    assert entry.aborted
     assert json.loads(entry.path.read_text())["aborted"] is True
 
 
@@ -536,7 +555,7 @@ def test_a_second_undo_steps_back_two_rather_than_redoing(tmp_path, monkeypatch,
 def test_the_undos_own_journal_goes_on_the_stack_and_pops_its_source(
         tmp_path, monkeypatch, capsys):
     """FR-X.3 gets no exception -- an undo is a set of writes and is
-    journalled. The file is kept because it carries the refusals, which
+    journaled. The file is kept because it carries the refusals, which
     exist in no other file, and it pops rather than pushes."""
     directory = bundle_with_apply_then_amend(tmp_path)
     run_cli(monkeypatch, desk_after_both(), [
@@ -737,11 +756,20 @@ def test_an_amend_row_carries_the_scope_the_run_was_held_to(tmp_path):
 
 def _partial_undo_journal(path: Path) -> Path:
     """What `undo` leaves when the connection goes partway through
-    reversing the amend: one address reached, and `aborted` set."""
-    payload = journal(row("/ch/21/name", "Trumpet", ""))
-    payload["aborted"] = True
-    payload["abort_reason"] = "OSError: [Errno 65] No route to host"
-    path.write_text(json.dumps(payload))
+    reversing the amend: one address reached, and `aborted` set -- by a real
+    `undo_from_journal` against a desk that drops on its second reversal, and
+    apply's own journal writer (the flag was set here by hand,
+    and the writer never wrote it)."""
+    from atoo.console import OscReply
+
+    desk = console_holding(__ch__21__name=("Trumpet", "s"), __ch__22__name=("Horn", "s"))
+    desk.get_overrides["/ch/21/name"] = (1, OscReply(
+        address="/ch/21/name", typetag="SOCKET_ERROR",
+        args=["OSError: [Errno 65] No route to host"]))
+    result = undo_from_journal(journal(row("/ch/21/name", "", "Trumpet"),
+                                       row("/ch/22/name", "", "Horn")),
+                               desk, dry_run=False, journal_path=str(path))
+    assert result.aborted and [s.verdict for s in result.steps] == [REVERSED]
     return path
 
 

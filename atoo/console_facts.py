@@ -17,8 +17,6 @@ from __future__ import annotations
 
 import re
 
-CONSOLE_MODEL = "wing-compact"
-
 # --------------------------------------------------------------------------
 # Which console model, and what its front panel actually has
 # --------------------------------------------------------------------------
@@ -647,6 +645,13 @@ CAPACITY = {
     "dca": 16,
     "mgrp": 8,
 }
+
+#: `audit.read_console_state`'s counts for the whole desk, from `CAPACITY`:
+#: what a capture, the Watch page and the auditors read when nothing narrows
+#: it (these were restated in four modules).
+READ_COUNTS = dict(channels=CAPACITY["ch"], aux=CAPACITY["aux"], buses=CAPACITY["bus"],
+                   mains=CAPACITY["main"], matrices=CAPACITY["mtx"], dcas=CAPACITY["dca"],
+                   mute_groups=CAPACITY["mgrp"])
 
 # An input strip's direct routes to the Mains, `/{ch|aux}/{n}/main/{m}/on`
 # for m in 1..CAPACITY["main"], as the desk ships them: Main 1 ON and every
@@ -1680,8 +1685,47 @@ def box_size(device: object) -> tuple[int, int] | None:
 
 
 MONITOR_SOURCES = ("/cfg/mon/1/src", "/cfg/mon/2/src")
+#: What each monitor output is, in the engineer's words.
+MONITOR_WORDS = {1: "the phones", 2: "the monitor speakers"}
+
+
+def monitor_source_address(monitor: int) -> str:
+    """`/cfg/mon/1/src` for monitor 1."""
+    return MONITOR_SOURCES[monitor - 1]
 #: `MTX.4` -> ("MTX", 4): the objects a monitor source can name.
 MONITOR_SOURCE_RE = re.compile(r"^(MAIN|MTX|BUS|AUX)\.(\d+)$")
+#: Each group a monitor can listen to (`/cfg/mon/{1,2}/src`), in the
+#: engineer's words, and how many the desk has.
+MONITOR_SOURCE_GROUPS = {"MAIN": "Main", "MTX": "Matrix", "BUS": "Bus", "AUX": "Aux"}
+MONITOR_SOURCE_COUNT = {"MAIN": CAPACITY["main"], "MTX": CAPACITY["mtx"],
+                        "BUS": CAPACITY["bus"], "AUX": CAPACITY["aux"]}
+
+
+def monitor_source_problem(value: object) -> "str | None":
+    """Why `value` is no source the desk's monitor can take, or None:
+    `MTX.4`, `MAIN.1`, `BUS.12`, `AUX.3` or `OFF` are; `MTX.9` is not (the
+    desk has Matrix 1-8)."""
+    text = str(value or "")
+    if text == "OFF":
+        return None
+    found = MONITOR_SOURCE_RE.match(text)
+    if not found:
+        return (f"{text!r} is no monitor source: the desk's monitor listens to a Main, "
+                "Matrix, Bus or Aux, or OFF")
+    group, n = found.group(1), int(found.group(2))
+    if not 1 <= n <= MONITOR_SOURCE_COUNT[group]:
+        return (f"the desk has {MONITOR_SOURCE_GROUPS[group]} 1-{MONITOR_SOURCE_COUNT[group]}, "
+                f"so there is no {MONITOR_SOURCE_GROUPS[group]} {n}")
+    return None
+
+
+def monitor_source_words(value: object) -> str:
+    """`MTX.4` -> `Matrix 4`, `OFF` -> `OFF`: a monitor source as the
+    engineer writes it."""
+    found = MONITOR_SOURCE_RE.match(str(value or ""))
+    if not found:
+        return str(value or "")
+    return f"{MONITOR_SOURCE_GROUPS[found.group(1)]} {int(found.group(2))}"
 
 
 # -- Expansion bays: what is fitted ---------------------

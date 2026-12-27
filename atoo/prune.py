@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     removed = prune_logs(directory)
     runs = sorted({run_key(p.name) for p in removed})
     if runs:
-        print(f"INFO {directory} keeps the newest {KEEP} runs; removed "
+        print(f"NOTE {directory} keeps the newest {KEEP} runs; removed "
               f"{len(runs)} older: {', '.join(r for r in runs if r)}")
     return 0
 

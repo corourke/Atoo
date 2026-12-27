@@ -89,7 +89,7 @@ def test_a_renamed_input_is_named_by_its_cell(church):  # noqa: F811
 
 def test_a_desk_without_the_edit_is_said_once_per_object_quoting_the_cell(church, desk):  # noqa: F811
     [finding] = audit.sheet_differs_findings(desk, _edited(church))
-    assert finding.rule_id == "CV023" and finding.severity == Severity.WARNING
+    assert finding.rule_id == "CV023" and finding.severity == Severity.INFO
     assert finding.title == "Sheet Differs From Desk" and finding.category == "sheets"
     assert finding.detail.startswith(
         f'BUS 9 "Presentr": "busses.csv, Bus 9 "Presentr", outputs: {BUS_9_OUTPUTS}."')
@@ -117,7 +117,7 @@ def test_what_was_not_read_is_not_said(church):  # noqa: F811
 def test_the_rule_is_bound_only_when_a_save_left_something(church, tmp_path):  # noqa: F811
     assert audit.sheet_differs_rule(church.plan) is None
     rule = audit.sheet_differs_rule(_edited(church))
-    assert (rule.id, rule.severity) == ("CV023", Severity.WARNING)
+    assert (rule.id, rule.severity) == ("CV023", Severity.INFO)
     path = tmp_path / "plan.json"
     path.write_text(json.dumps(_edited(church)), encoding="utf-8")
     assert "CV023" in {r.id for r in audit.with_plan_rules(audit.DEFAULT_RULES, path)}
@@ -198,7 +198,7 @@ def test_a_running_watch_reads_the_saved_sheet_without_a_restart(show, desk, mon
     assert read["sheet"] == "busses.csv" and read["saved_at"] and read["read_at"]
     assert read["waiting"] == 1
     [finding] = [f for f in payload["all_findings"] if f["rule_id"] == "CV023"]
-    assert finding["severity"] == "warning" and BUS_9_OUTPUTS in finding["detail"]
+    assert finding["severity"] == "info" and BUS_9_OUTPUTS in finding["detail"]
     # The Save's own change to plan.json is not a rebuild: no W004.
     assert "W004" not in {n["rule_id"] for n in payload.get("notes") or []}
 
@@ -235,8 +235,8 @@ def test_a_save_to_another_show_leaves_the_watch_alone(tmp_path):
 def test_a_watch_with_no_show_takes_the_plan_of_the_show_opened_since(tmp_path, church, desk,  # noqa: F811
                                                                      monkeypatch):
     """The church desk's splits are R012 WARNINGs with no plan; once a show
-    captured from it is open, the next pass reads them by the plan (R013,
-    INFO) and W005 goes, with no restart."""
+    captured from it is open, the first pass read after the open judges
+    them by the plan (R013, a NOTE) and W005 goes, with no restart."""
     from atoo import webui
     from atoo.webui import create_app
     from tests.test_sheets import fastapi_testclient
@@ -244,8 +244,13 @@ def test_a_watch_with_no_show_takes_the_plan_of_the_show_opened_since(tmp_path, 
     directory = tmp_path / "church"
     capture.write_bundle(copy.deepcopy(church), directory, evidence_name="church.snap",
                          evidence=b"{}")
-    monkeypatch.setattr(webui, "console_provider_factory",
-                        lambda address, **kw: ((lambda names=None: copy.deepcopy(desk)), None))
+    readings = []
+
+    def read(names=None):
+        readings.append(None)
+        return copy.deepcopy(desk)
+
+    monkeypatch.setattr(webui, "console_provider_factory", lambda address, **kw: (read, None))
     with fastapi_testclient.TestClient(create_app()) as c:
         session = c.app.state.session
         assert c.post("/api/watch/start", json={"source": "console", "console": "192.0.2.1",
@@ -255,9 +260,16 @@ def test_a_watch_with_no_show_takes_the_plan_of_the_show_opened_since(tmp_path, 
             assert "W005" in {n["rule_id"] for n in first["notes"]}
             assert c.post("/api/bundle/open", json={"directory": str(directory)}).status_code == 200
             assert session.plan_path == str(directory / "plan.json")
-            after = _wait_for(lambda: session._last_payload is not first
-                              and "W005" not in {n["rule_id"] for n in session._last_payload["notes"]}
-                              and session._last_payload, "a pass with the plan", timeout=60)
+            # A pass reads the rules and the plan's notes after its reading,
+            # so the first pass computed from the new plan is the first whose
+            # reading came after the open returned. A pass already past its
+            # reading may audit with the old rules and still miss W005, so
+            # "no W005" alone does not say the plan was read.
+            opened = len(readings)
+            after = _wait_for(lambda: (p := session._last_payload) is not None
+                              and p["iteration"] >= opened and p, "a pass with the plan",
+                              timeout=60)
+            assert "W005" not in {n["rule_id"] for n in after["notes"]}
         finally:
             c.post("/api/watch/stop")
     warned = {f["rule_id"] for f in first["all_findings"] if f["severity"] == "warning"}

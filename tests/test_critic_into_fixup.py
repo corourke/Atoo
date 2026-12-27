@@ -74,7 +74,8 @@ class _Scripted(FakeProvider):
                                 label=label)
 
 
-def _build(tmp_path, monkeypatch, script: list[str]) -> tuple[int, dict, _Scripted]:
+def _build(tmp_path, monkeypatch, script: list[str],
+           rounds: str = "1") -> tuple[int, dict, _Scripted]:
     show = tmp_path / "video-feed"
     show.mkdir()
     for name in ("input.csv", "instructions.md"):
@@ -83,7 +84,7 @@ def _build(tmp_path, monkeypatch, script: list[str]) -> tuple[int, dict, _Script
     conventions.write_text(CONVENTIONS)
     provider = _Scripted(script=script)
     monkeypatch.setattr("atoo.cli.provider_from_env", lambda: provider)
-    monkeypatch.setenv("ATOO_AI_FIXUP_ROUNDS", "1")
+    monkeypatch.setenv("ATOO_AI_FIXUP_ROUNDS", rounds)
     monkeypatch.setattr("atoo.generate.draft_watch_conditions", lambda *a, **k: [])
     status = main(["build", "--show", str(show), "--console-model", "wing-full",
                    "--conventions", str(conventions), "--critic"])
@@ -111,7 +112,7 @@ def test_a_quoted_omission_is_sent_to_the_fixup_and_carried_out(tmp_path, monkey
     assert ("USB", [18, 19]) in _main_sockets(plan)
     assert plan["meta"]["verify_findings"]["errors"] == []
     [repair] = [f for f in plan["meta"]["build_findings"] if f["code"] == "build.critic-repair"]
-    assert repair["severity"] == "info" and repair["line"] == LINE
+    assert repair["severity"] == "note" and repair["line"] == LINE
     assert repair["message"] == (
         f"the critic found '{LINE}' not carried out in the first reply (Main not sent to USB "
         "18-19); the fix-up round carried it out: the plan written patches USB 18-19")
@@ -150,9 +151,43 @@ def test_an_omission_whose_quote_is_not_verbatim_is_not_sent(tmp_path, monkeypat
     assert not [f for f in plan["meta"]["build_findings"]
                 if f["code"].startswith(("build.fixup", "build.critic-repair"))]
     omission = plan["meta"]["critic_findings"][0]
-    assert omission["code"] == "critic.omission" and omission["severity"] == "warning"
+    # Not a line of the engineer's, so it is the critic's opinion: INFO.
+    assert omission["code"] == "critic.omission" and omission["severity"] == "info"
     # No round ran, so the plan is the one the critic read.
     assert omission["title"] == "Main not sent to USB 18-19"
+
+
+def test_the_critic_s_findings_are_info_whatever_the_model_graded_them(tmp_path, monkeypatch):
+    """The maintainer, an earlier change: the critic's findings are INFO, under Advice.
+    The model graded the omission "warning" and the opinion "info"; both
+    are reported at INFO once the round carried the line out."""
+    critic = json.dumps({"findings": [
+        {"severity": "warning", "kind": "intent", "where": "Kick", "claim": "No high-pass",
+         "message": "The model thought this serious."},
+        {"severity": "warning", "kind": "invention", "where": "Snare", "claim": "A gate nobody asked for",
+         "message": "So was this."}]})
+    status, plan, provider = _build(tmp_path, monkeypatch, [FIRST, critic])
+    assert status == 0 and provider.labels == ["generator", "critic"]
+    assert [(f["code"], f["severity"]) for f in plan["meta"]["critic_findings"]] == [
+        ("critic.intent", "info"), ("critic.invention", "info")]
+
+
+def test_a_quoted_line_carried_out_leaves_only_info(tmp_path, monkeypatch):
+    status, plan, provider = _build(tmp_path, monkeypatch, [FIRST, _critic(LINE), FIXED])
+    assert provider.labels == ["generator", "critic", "fixup"]
+    assert {f["severity"] for f in plan["meta"]["critic_findings"]} == {"info"}
+
+
+def test_a_quoted_line_with_no_round_to_send_it_to_is_a_warning(tmp_path, monkeypatch):
+    """The exception: a line the critic quoted that the plan
+    written does not carry out stays a WARNING. With no fix-up round, the
+    message says it was never sent, not that a round failed."""
+    status, plan, provider = _build(tmp_path, monkeypatch, [FIRST, _critic(LINE)], rounds="0")
+    assert provider.labels == ["generator", "critic"]
+    [omission, opinion] = plan["meta"]["critic_findings"]
+    assert omission["code"] == "critic.omission" and omission["severity"] == "warning"
+    assert omission["message"].endswith("not carried out, and no fix-up round was sent it")
+    assert (opinion["code"], opinion["severity"]) == ("critic.intent", "info")
 
 
 def test_a_repaired_plan_worse_on_verify_is_not_kept(tmp_path, monkeypatch):
@@ -168,9 +203,14 @@ def test_a_repaired_plan_worse_on_verify_is_not_kept(tmp_path, monkeypatch):
     assert fixup["code"] == "build.fixup-rejected" and fixup["severity"] == "warning"
     assert "worse on verify" in fixup["message"] and LINE in fixup["message"]
     assert not [f for f in plan["meta"]["build_findings"] if f["code"] == "build.critic-repair"]
+    # The exception: the round ran, and the plan written
+    # still does not carry the line out -- a WARNING, among the critic's
+    # INFOs.
     [omission] = [f for f in plan["meta"]["critic_findings"] if f["code"] == "critic.omission"]
     assert omission["severity"] == "warning"
     assert omission["message"].endswith("still not carried out after the fix-up round")
+    [opinion] = [f for f in plan["meta"]["critic_findings"] if f["code"] == "critic.intent"]
+    assert opinion["severity"] == "info"
 
 
 def test_an_omission_of_an_input_list_row_is_reported_not_sent():
@@ -206,3 +246,16 @@ def test_a_split_that_leaves_inputs_out_says_which():
     assert said.message.endswith(
         "; its count of 16 leaves out 2 of the 18 input sockets the channels are patched from: "
         "LCL 3 and LCL 4 (Music)")
+
+
+def test_a_fix_up_round_that_produced_no_plan_leaves_the_first_one_standing():
+    """The round's model call failed: the first plan stands, and the
+    warning says why and what it was sent to fix."""
+    from atoo.cli import _fixup_finding
+
+    fixup = {"errors": ["patch.socket-out-of-range: LCL 30"], "checker": "verify",
+             "model": "the model", "failed": "the provider timed out"}
+    finding = _fixup_finding(fixup, [])
+    assert (finding.severity, finding.code) == ("warning", "build.fixup-failed")
+    assert "did not produce a usable plan (the provider timed out)" in finding.message
+    assert finding.message.endswith("Refused: patch.socket-out-of-range: LCL 30")

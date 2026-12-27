@@ -112,7 +112,7 @@ def test_a_watch_file_from_elsewhere_is_copied_into_the_bundle(client, show, hom
                                    "display_path": "festival/watch.json", "present": True}
     assert client.get("/api/watch-conditions").json()["path"] == str(show / "watch.json")
     # The same provenance INFO as Build's copies.
-    assert data["finding"]["severity"] == "info"
+    assert data["finding"]["severity"] == "note"
     assert data["finding"]["code"] == "bundle.copied-in"
     assert data["finding"]["where"] == "festival/watch.json"
 
@@ -146,8 +146,8 @@ def test_a_file_watch_could_not_load_is_never_copied_in(client, show, home):
 def test_the_build_slots_keep_their_article(client, show, home):
     """`_a_or_an` replaced a hard-coded "an": input.csv and instructions.md
     still read "an"."""
-    (home / "band.csv").write_text("socket,name\nLCL 1,Kick\n")
-    (show / "input.csv").write_text("socket,name\nLCL 1,Snare\n")
+    (home / "band.csv").write_text("patch,name\nLCL 1,Kick\n")
+    (show / "input.csv").write_text("patch,name\nLCL 1,Snare\n")
     r = client.post("/api/bundle/adopt", json={"slot": "input_list",
                                                "path": str(home / "band.csv"),
                                                "expected_bundle": str(show)})

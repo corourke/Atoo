@@ -106,14 +106,14 @@ def test_sixpiece_preflight_notes_say_both_at_info():
     notes = full_apply_notes(sixpiece())
     assert notes == [
         ("apply.unbuilt-strips",
-         "INFO ch 24-40, aux 3-7: not in this plan, unpatched from their sources so none "
+         "NOTE ch 24-40, aux 3-7: not in this plan, unpatched from their sources so none "
          "listens to a socket the plan uses (a strip already unpatched is left as it is)"),
         ("apply.undeclared-outputs",
-         "INFO output LCL 5-6: no bus or output in this plan is patched there, so each is "
+         "NOTE output LCL 5-6: no bus or output in this plan is patched there, so each is "
          "disconnected rather than left on what the desk came with or an earlier show put "
          "there (a socket already off is left as it is)"),
         ("apply.talkback-assign",
-         "INFO talkback assign (Setup -> Audio) set to AUX8: aux 8 'TALKBACK' is the plan's "
+         "NOTE talkback assign (Setup -> Audio) set to AUX8: aux 8 'TALKBACK' is the plan's "
          "talkback strip"),
     ]
 
@@ -135,16 +135,16 @@ def test_sixpiece_full_apply_dry_run_previews_the_unpatch_and_the_assign():
     assert by_address["/cfg/talk/assign"].intended_value == "AUX8"
     notes = [w for w in result.warnings if "not in this plan" in w or "talkback assign" in w]
     assert notes == [
-        "INFO ch 24-40, aux 3-7: not in this plan, unpatched from their sources so none "
+        "NOTE ch 24-40, aux 3-7: not in this plan, unpatched from their sources so none "
         "listens to a socket the plan uses",
-        "INFO talkback assign (Setup -> Audio) set to AUX8 (was 'OFF'): aux 8 'TALKBACK' "
+        "NOTE talkback assign (Setup -> Audio) set to AUX8 (was 'OFF'): aux 8 'TALKBACK' "
         "is the plan's talkback strip",
     ]
     assert desk.set_node_calls == [] and desk.set_param_calls == []
 
 
 # ======================================================================
-# The unpatch: skipped when already OFF, journalled, reversed by undo
+# The unpatch: skipped when already OFF, journaled, reversed by undo
 # ======================================================================
 
 
@@ -159,7 +159,7 @@ def test_a_strip_the_desk_already_reads_as_off_is_skipped_and_counted():
     assert not any(cmd == "grp=OFF" and address == "/ch/2/in/conn"
                    for address, cmd in desk.set_node_calls)
     [note] = [w for w in result.warnings if "not in this plan" in w]
-    assert note == ("INFO ch 3-40, aux 1-2, 4-8: not in this plan, unpatched from their "
+    assert note == ("NOTE ch 3-40, aux 1-2, 4-8: not in this plan, unpatched from their "
                     "sources so none listens to a socket the plan uses; 2 more already "
                     "read unpatched")
 
@@ -320,7 +320,7 @@ def test_no_talkback_strip_sets_the_assign_off():
     [talk] = [t for t in full_apply_targets(plan) if t.address == facts.TALK_ASSIGN]
     assert talk.compute_value(None) == "OFF"
     notes = dict(full_apply_notes(plan))
-    assert notes["apply.talkback-assign"] == ("INFO talkback assign (Setup -> Audio) set to "
+    assert notes["apply.talkback-assign"] == ("NOTE talkback assign (Setup -> Audio) set to "
                                               "OFF: no talkback strip on ch 40 or aux 8 in "
                                               "this plan")
 

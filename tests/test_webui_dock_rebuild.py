@@ -39,7 +39,9 @@ def test_a_build_start_empties_the_dock(client):
     js = client.get("/static/setup.js").text
     clear = js[js.index("function clearFindingsForBuild()"):]
     clear = clear[:clear.index("\n  }\n")]
-    assert "SP.setFindings([]);" in clear
+    # `clearFindings` empties the dock and ends any other state it showed
+    # (a Patch preview's), so the build starts from the plan's.
+    assert "SP.clearFindings();" in clear
     assert 'SP.showBundleMessage("");' in clear
     start = js.index("async function startBuild()")
     body = js[start:js.index("bindTableEvents(", start)]

@@ -188,11 +188,14 @@ def test_new_shows_start_is_two_cards_that_both_read_as_choices(url, theme):
     assert chosen == "desk" and not hint_before and hint_after
 
 
-# -- Build plan on a captured show asks first ------------------------------------
+# -- Rebuild Plan on a captured show asks first ----------------------------------
 
 CHURCH = __import__("pathlib").Path(__file__).parent / "fixtures" / "church-full-2026-10-24.snap"
-REPLACES = ("This plan was read from the desk. Build plan replaces it with a new plan from your "
-            "conventions, using a model; your sheet edits still win.")
+REPLACES = ("This plan was read from the desk. Rebuild Plan builds a new one from your sheets "
+            "and conventions, with a model: only what they state survives. On this show, Save, "
+            "Build Changes, Patch and Keep change the plan without a rebuild.")
+RESETS = ("The rebuilt plan is a built plan: its next full Apply resets the desk to initialized "
+          "and sets all of it.")
 
 
 def test_the_served_page_carries_the_captured_build_question(url):
@@ -200,7 +203,8 @@ def test_the_served_page_carries_the_captured_build_question(url):
     js = urllib.request.urlopen(url + "static/setup.js").read().decode()
     assert REPLACES in html
     assert 'id="captured-build-cancel">Cancel</button>' in html
-    assert 'id="captured-build-continue">Continue</button>' in html
+    assert 'id="captured-build-continue">Rebuild Plan</button>' in html
+    assert RESETS in html
     assert 'runBtn.addEventListener("click", buildAsking);' in js
     assert 'meta.made_from === "desk" || meta.made_from === "snap"' in js
 
@@ -235,9 +239,12 @@ def test_build_plan_on_a_captured_show_asks_and_cancel_does_nothing(tmp_path, th
 
     def run(browser):
         page = _page(browser, address, 1440, theme)
+        button = page.locator("#run-build-btn")
+        named = (button.text_content(), button.get_attribute("class"))
         page.evaluate("document.getElementById('run-build-btn').click()")
         page.wait_for_selector("#captured-build-dialog[open]")
         text = page.locator("#captured-build-text").inner_text()
+        discards = page.locator("#captured-build-discards li").all_text_contents()
         focused = page.evaluate("document.activeElement.id")
         page.keyboard.press("Escape")
         closed_by_esc = page.evaluate("!document.getElementById('captured-build-dialog').open")
@@ -251,14 +258,21 @@ def test_build_plan_on_a_captured_show_asks_and_cancel_does_nothing(tmp_path, th
         page.click("#captured-build-continue")
         page.wait_for_timeout(200)
         went_on = page.evaluate("document.getElementById('run-message').textContent")
-        return text, focused, closed_by_esc, cancelled, said, went_on
+        return text, focused, closed_by_esc, cancelled, said, went_on, named, discards
 
     try:
-        text, focused, closed_by_esc, cancelled, said, went_on = _with_browser(run)
+        text, focused, closed_by_esc, cancelled, said, went_on, named, discards = _with_browser(run)
     finally:
         server.should_exit = True
         thread.join(timeout=5)
     assert text == REPLACES
+    # Named Rebuild Plan, and a secondary button on a captured
+    # show; the question names by strip what the rebuild discards.
+    assert named[0] == "Rebuild Plan" and "btn-secondary" in named[1]
+    assert "btn-primary" not in named[1]
+    assert discards[0].startswith("A channel's inserted effects: Ch 4 Acoustic: BODY (FX15)")
+    assert any(d.startswith("DCA numbers: Vocals 1;") for d in discards)
+    assert any(d.startswith("The colors the desk had: ") for d in discards)
     assert focused == "captured-build-cancel"
     assert closed_by_esc and cancelled and not said
     assert went_on
@@ -269,16 +283,20 @@ def test_build_plan_on_a_built_plan_builds_with_no_question(tmp_path, model_set_
 
     def run(browser):
         page = _page(browser, address, 1440, "dark")
+        button = page.locator("#run-build-btn")
+        named = (button.text_content(), button.get_attribute("class"))
         page.evaluate("document.getElementById('run-build-btn').click()")
         # The build's first message, however long it takes to come: a built
         # plan goes straight to the build, with no question in between.
         page.wait_for_function("document.getElementById('run-message').textContent.trim() !== ''")
         return (page.evaluate("document.getElementById('captured-build-dialog').open"),
-                page.evaluate("document.getElementById('run-message').textContent"))
+                page.evaluate("document.getElementById('run-message').textContent"), named)
 
     try:
-        opened, said = _with_browser(run)
+        opened, said, named = _with_browser(run)
     finally:
         server.should_exit = True
         thread.join(timeout=5)
     assert not opened and said
+    # A show with a plan rebuilds it; a built one leads with it.
+    assert named[0] == "Rebuild Plan" and "btn-primary" in named[1]

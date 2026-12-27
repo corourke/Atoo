@@ -55,7 +55,7 @@ def test_the_exemption_announces_itself_once(assign, talk):
     notes = [f for f in run_audit(_desk(assign)) if f.rule_id == "T002"]
     assert len(notes) == 1
     [note] = notes
-    assert note.severity.value == "info"
+    assert note.severity.value == "note"
     assert talk in note.addresses and assign in note.message
 
 

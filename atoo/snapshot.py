@@ -23,7 +23,6 @@ is the decompiler, still deferred.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from atoo.verify_plan import SEVERITY_ERROR, SEVERITY_WARNING, VerifyResult
@@ -40,10 +39,12 @@ class SnapshotError(ValueError):
 
 def load_snapshot(path: str | Path) -> dict:
     p = Path(path)
+    from atoo import json_file
+
     try:
-        data = json.loads(p.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise SnapshotError(f"couldn't read {p}: {exc}") from exc
+        data = json_file.read(p, "snapshot")
+    except json_file.JsonFileError as exc:
+        raise SnapshotError(str(exc)) from exc
     if not isinstance(data, dict) or "ae_data" not in data:
         raise SnapshotError(
             f"{p} has no 'ae_data' -- a WING .snap is JSON with the console's node tree "

@@ -115,7 +115,7 @@ def test_it_says_the_same_as_the_two_reads_did(model):
 @pytest.mark.parametrize("model", CAPTURED)
 def test_the_result_line_says_what_was_read_in_total(model):
     result, _udp, _ = _preview(8, model=model)
-    [line] = [w for w in result.warnings if w.startswith("INFO reset to initialized")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE reset to initialized")]
     assert "the plan's own settings: " in line and "from the node dumps" in line
 
 

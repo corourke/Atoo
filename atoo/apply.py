@@ -242,8 +242,10 @@ mismatch however many datagrams arrive.
 
 from __future__ import annotations
 
+import functools
 import json
 import math
+import os
 import re
 import time
 from dataclasses import dataclass, field
@@ -268,7 +270,7 @@ from atoo import console_facts as facts
 # the INFO would name a value apply does not write -- so it is imported,
 # never restated. It depends only on `diagnostics` and `plan_schema`.
 from atoo import inferred
-from atoo import plan_compat
+from atoo import plan_outputs
 
 # The WING family's fixed object counts come from `console_facts.CAPACITY`
 # -- one name for one fact (review 2026-09-28, R23; they were Compact-named
@@ -406,7 +408,7 @@ class WriteRecord:
     # it: `_values_equal` is type-aware, and for "f" it carries the
     # stepped-parameter tolerance. A record that knows only its two values
     # has to fall back on exact equality -- which is exactly the
-    # preview-vs-apply disagreement that this exists to close. Journalled, so a
+    # preview-vs-apply disagreement that this exists to close. Journaled, so a
     # journal can be re-scored later with the comparison its run used.
     value_type: str
     method: str | None  # "node" | "param" | None (dry_run, or skipped)
@@ -420,7 +422,7 @@ class WriteRecord:
     # taken straight after the write: "late_reply" for a
     # datagram the client had drained as stale and kept, "recheck" for
     # the deferred second read at the end of the run, None for the
-    # ordinary case. Journalled, because "this address only verified on
+    # ordinary case. Journaled, because "this address only verified on
     # the second look" is exactly what someone diagnosing a desk that
     # answers slowly needs to see.
     readback_source: str | None = None
@@ -479,6 +481,9 @@ class ApplyResult:
     # abort rather than an ordinary per-address "unreadable" outcome.
     aborted: bool = False
     abort_reason: str | None = None
+    # The run was stopped by the operator -- the UI's Stop or a
+    # Ctrl-C -- rather than by the desk. Still `aborted`, journaled as such.
+    stopped: bool = False
     # Datagrams the client drained because they answered a different
     # address (WingConsole.replies_discarded). Nonzero means the console
     # duplicated or volunteered something during this run. It is recorded
@@ -494,7 +499,7 @@ class ApplyResult:
     # What this run was ALLOWED to touch. None for a full
     # build, where the answer is "all of it" and saying so adds nothing.
     # An amend sets it to `{"strips": ["ch:21", ...], "grants": {...}}`
-    # -- see `atoo/amend.py`. Journalled, because "which strips was
+    # -- see `atoo/amend.py`. Journaled, because "which strips was
     # this run scoped to" is the first question anyone asks of a journal
     # written mid-show, and until this field existed a journal could only
     # answer it by having the reader infer it from the addresses.
@@ -502,7 +507,7 @@ class ApplyResult:
     # The desk this run was pointed at (`journal_stack.desk_from_identity`,
     # carrying `model_token` -- the model exactly as the desk spelled it),
     # and what `check_desk_model` said about it when it said anything.
-    # Journalled so a run against a desk whose model Atoo has never
+    # Journaled so a run against a desk whose model Atoo has never
     # measured hands back the string to add to
     # `console_facts.IDENTITY_MODEL_ALIASES`, and so the Apply screen can
     # put the cross-model INFO / unmeasured WARNING in its findings dock.
@@ -512,6 +517,13 @@ class ApplyResult:
     @property
     def mismatches(self) -> list[WriteRecord]:
         return [w for w in self.writes if w.status == "mismatch"]
+
+    @property
+    def landed(self) -> list[WriteRecord]:
+        """The records of writes this run sent to the desk, in the order
+        sent: what an undo of it would reverse (`undo.WRITTEN_STATUSES`)."""
+        return [w for w in self.writes if w.method is not None
+                and w.status in ("match", "mismatch", "unreadable")]
 
     @property
     def changed(self) -> list[WriteRecord]:
@@ -549,10 +561,12 @@ class ApplyResult:
         """One paragraph, safe to print or log -- never swallows a
         mismatch into a bare count without saying which addresses."""
         if self.aborted:
+            landed = self.landed
+            last = f", the last to {landed[-1].address}" if landed else ""
             lines = [
-                f"ABORTED: lost the connection to the console ({self.abort_reason}).",
-                f"{len(self.writes)} address(es) were evaluated before stopping; "
-                "nothing further was attempted.",
+                abort_line(self.abort_reason, self.stopped),
+                f"{len(landed)} write(s) were sent before it stopped{last}; "
+                "nothing further was attempted. The journal records each one.",
             ]
         elif self.dry_run:
             # `would_change`, not `prior_value != intended_value`
@@ -578,6 +592,9 @@ class ApplyResult:
             m = _FX_PARAMETER.match(w.address)
             if m:
                 by_engine.setdefault(m.group(1), []).append(m.group(2))
+            elif w.status == "unreadable" and w.method is not None:
+                lines.append(f"  UNREADABLE {w.address}: written, and the desk did not answer "
+                             "its readback")
             else:
                 lines.append(f"  UNREADABLE {w.address}: could not establish a baseline value, skipped")
         for engine, leaves in by_engine.items():
@@ -594,7 +611,7 @@ class ApplyResult:
         # `.warnings` so every consumer already shows them in full (the CLI
         # prints each one under this summary); they are notes, so they are
         # not counted as warnings here.
-        real = [w for w in self.warnings if not w.startswith("INFO ")]
+        real = [w for w in self.warnings if not w.startswith("NOTE ")]
         if real:
             lines.append(f"  {len(real)} warning(s), listed below")
         if self.replies_discarded:
@@ -1090,7 +1107,7 @@ def _preset_write_targets(channel: dict, bank: str, base: str, explicit: set[str
                           warnings: list[str]) -> list[WriteTarget]:
     """The preset values `build` resolved into this channel
     (`processing.preset_values`, see `atoo/preset_expand.py`), as
-    ordinary writes at `STAGE_PROCESSING` -- read back and journalled like
+    ordinary writes at `STAGE_PROCESSING` -- read back and journaled like
     every other write, so FR-X.5's verification is not a second mechanism.
 
     `apply` does not open a `.chn`. It writes what the plan says, and it
@@ -1221,8 +1238,11 @@ def _channel_write_targets(
         # had on it. Nothing below that lives on a socket is written.
         group, sockets = None, []
         targets.append(WriteTarget(f"{base}/in/conn/grp", "s", f"{strip_label} {n} ({name}): left unpatched (OFF)", _const("OFF"), STAGE_PATCH))
-        warnings.append(f"{strip_label} {n} ({name!r}): left unpatched -- "
-                        f"{(channel.get('source') or {}).get('condition') or 'its socket was taken'}; patch it at soundcheck")
+        source = channel.get("source") or {}
+        if not source.get("unpatched"):
+            # `OFF` in the input list is the engineer's own instruction, said by verify at INFO; not a warning.
+            warnings.append(f"{strip_label} {n} ({name!r}): left unpatched -- "
+                            f"{source.get('condition') or 'its socket was taken'}; patch it at soundcheck")
     else:
         group, sockets = patch["group"], patch["sockets"]
         targets.append(WriteTarget(f"{base}/in/conn/grp", "s", f"{strip_label} {n} ({name}): patch group", _const(group), STAGE_PATCH))
@@ -1460,7 +1480,8 @@ def _channel_write_targets(
                 f"{strip_label} {n} ({name}): {wing_mode} width on {group} {socket}",
                 _const(wing_mode), STAGE_SOURCE_WIDTH,
             ))
-    else:
+    elif group is not None:
+        # An unpatched strip has no socket to set a width on.
         warnings.append(
             f"{strip_label} {n} ({name!r}): patched to group {group!r}, which has no confirmed stereo/mono "
             f"width address (.mode only confirmed for {', '.join(sorted(_MODE_CAPABLE_GROUPS))}) -- not written"
@@ -1706,9 +1727,8 @@ def _bus_write_targets(
                 # A dedicated output can itself fan out to
                 # several physical sockets at once -- `patches` (plural)
                 # is authoritative when non-empty; `patch` (singular)
-                # covers a plan that only ever set one. Plans from before
-                # the rename to `patch`/`patches` say `sockets`/`socket`: plan_compat reads both.
-                for socket in plan_compat.output_patches(destination):
+                # covers a plan that only ever set one.
+                for socket in plan_outputs.output_patches(destination):
                     group = socket["group"]
                     for position, sock in enumerate(socket["sockets"]):
                         targets.append(WriteTarget(f"/io/out/{group}/{sock}/grp", "s", f"bus {idx} ({name}): output {group} {sock} source", _const("BUS"), STAGE_ROUTING))
@@ -1946,7 +1966,7 @@ def _unlisted_send_targets(plan: dict) -> list[WriteTarget]:
     bus_index = bus_indices(plan)
     matrix_index = matrix_indices(plan)
     fed: dict[tuple[str, str], set[str]] = {}
-    for matrix, feeds in plan_compat.matrix_feeds(plan).items():
+    for matrix, feeds in plan_outputs.matrix_feeds(plan).items():
         for kind, key, _mode in feeds:
             fed.setdefault((kind, key), set()).add(matrix)
 
@@ -2091,7 +2111,7 @@ def _declared_output_patches(plan: dict) -> dict[tuple[str, int], tuple[str, int
         for destination in destinations:
             if not isinstance(destination, dict) or destination.get("type") != "dedicated_output":
                 continue
-            for socket in plan_compat.output_patches(destination):
+            for socket in plan_outputs.output_patches(destination):
                 if isinstance(socket, dict):
                     record(socket.get("group"), socket.get("sockets"), "BUS", idx)
 
@@ -2102,7 +2122,7 @@ def _declared_output_patches(plan: dict) -> dict[tuple[str, int], tuple[str, int
         index = out.get("index")
         if wing_grp is None or not isinstance(index, int):
             continue
-        for socket in plan_compat.output_patches(out):
+        for socket in plan_outputs.output_patches(out):
             if isinstance(socket, dict):
                 record(socket.get("group"), socket.get("sockets"), wing_grp, index)
 
@@ -2311,6 +2331,12 @@ def unfitted_bays_the_plan_needs(bay_use: dict[str, list[str]],
 # has 16 inputs and 8 outputs, and `A 17` is accepted, written and read back
 # by a desk that has an S16 on A -- the mic is simply silent. The desk names
 # what is on each port, so this is checked where Atoo holds a connection.
+
+#: The last AES50 reading `atoo apply` made of each desk, by its address:
+#: an in-process record, so the operator UI's pre-flight and a refused
+#: preview can say the same sockets the apply refused.
+AES50_READINGS: dict[str, dict[str, str | None]] = {}
+
 
 def read_aes50_devices(console) -> dict[str, str | None]:
     """What the desk says is on each AES50 port: `{"A": "S16", "B": "",
@@ -2617,7 +2643,7 @@ def check_desk_model(plan: dict, plan_model: str | None, identity_args,
                      f"exist on the {desk_label} at {address}. Rebuild for this desk "
                      f"(--console-model {desk_model}), or repatch to sockets it has."))
     return DeskModelCheck(
-        CROSS_MODEL, **base, severity="info", code="apply.cross-model",
+        CROSS_MODEL, **base, severity="note", code="apply.cross-model",
         message=(f"This plan is for a {plan_label}, but {address} is a {desk_label}. Every "
                  f"socket the plan patches exists on this desk, so it is applied as it stands"
                  + ("; --skip-verify was passed, so the plan was not verified against either "
@@ -2826,30 +2852,30 @@ def full_apply_notes(plan: dict, model: str | None = None) -> list[tuple[str, st
     """What a full apply of `plan` will do beyond its own strips, said from
     the plan alone (no desk) -- Apply's pre-flight. `_full_apply_run_notes`
     says the same from a run's records, knowing which strips already read
-    OFF. One `(code, "INFO ...")` per subject: `apply.unbuilt-strips`,
+    OFF. One `(code, "NOTE ...")` per subject: `apply.unbuilt-strips`,
     `apply.undeclared-outputs`, `apply.talkback-assign`."""
     notes = []
     label = strips_label(unbuilt_strips(plan))
     if label:
         notes.append(("apply.unbuilt-strips",
-                      f"INFO {label}: not in this plan, unpatched from their sources so none "
+                      f"NOTE {label}: not in this plan, unpatched from their sources so none "
                       "listens to a socket the plan uses (a strip already unpatched is left as "
                       "it is)"))
     outputs = outputs_label(undeclared_outputs(plan, model))
     if outputs:
         notes.append(("apply.undeclared-outputs",
-                      f"INFO output {outputs}: no bus or output in this plan is patched there, so "
+                      f"NOTE output {outputs}: no bus or output in this plan is patched there, so "
                       "each is disconnected rather than left on what the desk came with or an "
                       "earlier show put there (a socket already off is left as it is)"))
     talk = talkback_assign(plan)
     if talk is not None:
         value, entry = talk
         notes.append(("apply.talkback-assign",
-                      f"INFO talkback assign (Setup -> Audio) set to {value}: "
+                      f"NOTE talkback assign (Setup -> Audio) set to {value}: "
                       f"{_strip_words(entry)} is the plan's talkback strip"))
     else:
         notes.append(("apply.talkback-assign",
-                      f"INFO talkback assign (Setup -> Audio) set to OFF: {_NO_TALKBACK}"))
+                      f"NOTE talkback assign (Setup -> Audio) set to OFF: {_NO_TALKBACK}"))
     return notes
 
 
@@ -2875,11 +2901,11 @@ def _full_apply_run_notes(records: list[WriteRecord]) -> list[str]:
         label = outputs_label(moved_outputs)
         tail = f"; {already} more already read disconnected" if already else ""
         if label:
-            notes.append(f"INFO output {label}: no bus or output in this plan is patched there, so "
+            notes.append(f"NOTE output {label}: no bus or output in this plan is patched there, so "
                          f"each is disconnected rather than left on what the desk came with or an "
                          f"earlier show put there{tail}")
         else:
-            notes.append(f"INFO {already} output socket(s) the plan does not patch already read "
+            notes.append(f"NOTE {already} output socket(s) the plan does not patch already read "
                          "disconnected -- nothing to disconnect")
     unbuilt = [r for r in records if r.description.endswith(_UNBUILT_DESCRIPTION)]
     if unbuilt:
@@ -2893,10 +2919,10 @@ def _full_apply_run_notes(records: list[WriteRecord]) -> list[str]:
         label = strips_label(moved)
         tail = f"; {already} more already read unpatched" if already else ""
         if label:
-            notes.append(f"INFO {label}: not in this plan, unpatched from their sources so none "
+            notes.append(f"NOTE {label}: not in this plan, unpatched from their sources so none "
                          f"listens to a socket the plan uses{tail}")
         else:
-            notes.append(f"INFO {already} strip(s) not in this plan already read unpatched "
+            notes.append(f"NOTE {already} strip(s) not in this plan already read unpatched "
                          "-- nothing to unpatch")
     for r in records:
         if r.description.startswith(f"{_TALK_ASSIGN_DESCRIPTION}: "):
@@ -2905,7 +2931,7 @@ def _full_apply_run_notes(records: list[WriteRecord]) -> list[str]:
                    or (r.status == "dry_run" and not r.would_change)
                    else f"was {r.prior_value!r}")
             why = strip if strip == _NO_TALKBACK else f"{strip} is the plan's talkback strip"
-            notes.append(f"INFO talkback assign (Setup -> Audio) set to {r.intended_value} "
+            notes.append(f"NOTE talkback assign (Setup -> Audio) set to {r.intended_value} "
                          f"({was}): {why}")
     return notes
 
@@ -3375,7 +3401,7 @@ def release_object_write_targets(objects: list[tuple[str, str, int, dict]], *,
 def _output_entry_sockets(entry: dict) -> list[tuple[str, int]]:
     """`(group, socket)` of every physical socket an output entry feeds."""
     out: list[tuple[str, int]] = []
-    for clause in plan_compat.output_patches(entry):
+    for clause in plan_outputs.output_patches(entry):
         if isinstance(clause, dict) and isinstance(clause.get("group"), str):
             out.extend((clause["group"], s) for s in clause.get("sockets") or []
                        if isinstance(s, int))
@@ -3390,7 +3416,7 @@ def _freed_bus_outputs(entry: dict) -> list[tuple[str, int]]:
     for destination in destinations:
         if not isinstance(destination, dict) or destination.get("type") != "dedicated_output":
             continue
-        for clause in plan_compat.output_patches(destination):
+        for clause in plan_outputs.output_patches(destination):
             if isinstance(clause, dict) and isinstance(clause.get("group"), str):
                 out.extend((clause["group"], s) for s in clause.get("sockets") or []
                            if isinstance(s, int))
@@ -3604,14 +3630,25 @@ def _build_write_targets(plan: dict, set_fader_levels: bool) -> tuple[list[Write
                                               user_jacks=user_jacks))
     targets.extend(_shared_source_name_targets(shared, warnings))
 
+    # What each monitor output listens to (the
+    # phones, the monitor speakers), as the plan's `monitors` states it -- a
+    # capture recorded it, outputs.csv's `Monitor N` row said it, or the
+    # conventions did. The reset leaves monitoring alone; this sets only the
+    # monitors the plan names, and one it does not name is left as it is.
+    for monitor, value in sorted((plan.get("monitors") or {}).items()):
+        if monitor in ("1", "2") and facts.monitor_source_problem(value) is None:
+            targets.append(WriteTarget(
+                facts.monitor_source_address(int(monitor)), "s",
+                f"monitor {monitor} ({facts.MONITOR_WORDS[int(monitor)]}): listens to "
+                f"{facts.monitor_source_words(value)}", _const(value), STAGE_ROUTING))
+
     for output_name, output_entry in plan.get("outputs", {}).items():
         # A Main/Matrix can fan out to SEVERAL physical sockets
         # at once (TOURING_260821_MIX.snap's Main feeds USB 47/48, CRD
         # 31/32 AND REC 1/2 simultaneously) -- `patches` (plural) is
         # authoritative when non-empty; `patch` (singular) covers a plan
-        # that only ever set the one, and plan_compat reads the older
-        # `sockets`/`socket` spelling of both.
-        sockets = plan_compat.output_patches(output_entry)
+        # that only ever set the one.
+        sockets = plan_outputs.output_patches(output_entry)
         # The plan now states which internal source feeds this Output
         # entry -- kind ("main"/"matrix") + index, confirmed against a real
         # show file's io.out.*.grp/in in use (MAIN/1, MAIN/2, MTX/9,
@@ -3771,7 +3808,35 @@ def _build_write_targets(plan: dict, set_fader_levels: bool) -> tuple[list[Write
     # --skip-verify) was written twice, with no warning.
     targets = _dedupe_by_address(targets, warnings)
     targets.sort(key=lambda t: t.stage)
-    return targets, warnings
+    return _for_desk(targets, warnings)
+
+
+def _for_desk(targets: list[WriteTarget], warnings: list[str]) -> tuple[list[WriteTarget], list[str]]:
+    """Every string the targets write, as the desk can hold it
+    (`desk_text.for_desk`), with one NOTE naming each name that
+    is spelled differently. The plan keeps what was typed; the journal
+    records what was written."""
+    import dataclasses
+
+    from atoo import desk_text
+
+    spelled: dict[str, str] = {}
+    out = []
+    for target in targets:
+        if target.value_type != "s":
+            out.append(target)
+            continue
+        try:
+            literal = target.compute_value(None)
+        except Exception:  # noqa: BLE001 -- a value that needs the desk's is folded when computed
+            literal = None
+        if isinstance(literal, str) and desk_text.for_desk(literal) != literal:
+            spelled[literal] = desk_text.for_desk(literal)
+        out.append(dataclasses.replace(
+            target, compute_value=lambda current, compute=target.compute_value:
+            desk_text.fold(compute(current))))
+    note = desk_text.spelled_note(spelled)
+    return out, (warnings + [note] if note else warnings)
 
 
 def _format_for_node_command(value_type: str, value: object) -> str | None:
@@ -3824,9 +3889,33 @@ def _extract_reply_value(reply, value_type: str, address: str = "") -> tuple[obj
 # relative tolerance, keyed by the end of the address. Release
 # times: sixpiece's apply of 2026-09-29 read gate/rel 551.6 back as
 # 565.0 and dyn/rel 275.0 as 267.3 -- 2.4-2.8%, the nearest step each
-# time, and all ten were journalled as MISMATCHes. 3% covers the worst
+# time, and all ten were journaled as MISMATCHes. 3% covers the worst
 # seen; it is still under one step, so no distinct value is swallowed.
 _REL_TOLERANCE = {"gate/rel": 0.03, "dyn/rel": 0.03}
+
+# A float leaf in a unit, compared by an absolute tolerance in that unit and
+# keyed by the leaf: a level, fader, threshold, range, makeup
+# gain or depth in dB, and a wet/dry mix in %. The 2% relative fallback below
+# is unit-blind -- 0.8 dB at -40, 1.2 dB at -60 -- so a threshold of -40
+# against a desk holding -40.75 read as "already set" and was skipped. 0.25 dB
+# is from the data: every readback of these leaves across the console-runs
+# journals (fdr, lvl, thr, range, mix and gain; 1027 float readbacks in all)
+# came back exactly as written, so nothing the desk really holds is called a
+# mismatch, while a quarter-dB difference is one the engineer wrote down.
+_UNIT_TOLERANCE = {"fdr": 0.25, "lvl": 0.25, "thr": 0.25, "range": 0.25, "gain": 0.25,
+                   "depth": 0.25, "mix": 0.5}
+
+
+#: String leaves that are text a person typed, compared as text even when they
+#: read as numbers: a strip named "007" is not one named "7".
+_TEXT_LEAVES = frozenset({"name", "tags"})
+
+
+def _unit_tolerance(address: str | None) -> float | None:
+    if not address:
+        return None
+    return _UNIT_TOLERANCE.get(address.rsplit("/", 1)[-1])
+
 
 # A float leaf the desk will not hold below a floor: it stores the floor
 # instead, so a value under it IS the floor. `in/set/dly` in metres reads
@@ -3917,6 +4006,9 @@ def _values_equal(value_type: str, a: object, b: object, address: str | None = N
             rel_tol = _keyed(_REL_TOLERANCE, address)
             if rel_tol is not None:
                 return math.isclose(float(a), float(b), rel_tol=rel_tol, abs_tol=0.02)
+            unit_tol = _unit_tolerance(address)
+            if unit_tol is not None:
+                return abs(float(a) - float(b)) <= unit_tol + 1e-9
             # WING's fader/log parameters are stepped (e.g. flt.lcf: 641
             # steps over 20-2000Hz), so a value read back after a write is
             # the nearest step, not bit-identical to what was sent --
@@ -3948,11 +4040,20 @@ def _values_equal(value_type: str, a: object, b: object, address: str | None = N
         except (TypeError, ValueError):
             return a == b
     if value_type == "s" and a != b and isinstance(a, str) and isinstance(b, str):
+        # A name as the desk holds it is the plan's name: the
+        # desk's "Cafe" is the plan's "Cafe" with its accent.
+        from atoo import desk_text
+
+        if desk_text.same(a, b):
+            return True
         # A list choice whose tokens are numbers -- a compressor's ratio
         # ("5.0"), a filter's slope ("24") -- is one choice however it is
         # spelled: "5" and "5.0" name the same entry. A preset carries
         # `dyn.ratio` as a bare number and the desk lists it as "5.0". Only when BOTH sides read as numbers, so a
-        # name or an enum word is still compared exactly.
+        # name or an enum word is still compared exactly. A name or a tag is
+        # text, never a number: "007" is not "7".
+        if address and address.rsplit("/", 1)[-1] in _TEXT_LEAVES:
+            return False
         try:
             return math.isfinite(float(a)) and float(a) == float(b)
         except ValueError:
@@ -4024,6 +4125,9 @@ class ReadStats:
     #: Sends beyond the first of a request, when the console counts them: real traffic
     #: the desk received besides `dumps + singles`.
     resends: int = 0
+    #: First `/?` checks that the desk was still answering. Not a read of the show, and
+    #: not a resend: a datagram the desk received on top of `dumps + singles + resends`.
+    probes: int = 0
 
     def add(self, *, dumps: int = 0, singles: int = 0, seconds: float = 0.0,
             unanswered: int = 0, dump_seconds: float = 0.0, single_seconds: float = 0.0,
@@ -4041,12 +4145,16 @@ class ReadStats:
         from atoo import audit
 
         requests = self.dumps + self.singles
-        text = (f"INFO {who} read the desk with {requests:,} requests "
+        text = (f"NOTE {who} read the desk with {requests:,} requests "
                 f"({self.dumps:,} node dumps, {self.singles:,} single reads) in "
                 f"{self.seconds:.1f}s: {path}")
         if self.resends:
             text += (f"; {self.resends:,} more sent again because a request was not answered in "
-                     "time (the desk received requests plus these)")
+                     "time")
+        if self.probes:
+            text += f"; {self.probes:,} more to check the desk was still answering"
+        if self.resends or self.probes:
+            text += " (the desk received the requests plus these)"
         if self.unanswered:
             families = list(dict.fromkeys(
                 audit.address_family(a) for a in self.unanswered_addresses))[:3]
@@ -4067,26 +4175,30 @@ class ReadStats:
         return text
 
 
-def _lone_request_seconds(console, plan_read) -> float | None:
+def _lone_request_seconds(console, plan_read) -> tuple["float | None", int]:
     """How long one request takes on its own, on this console: the median of a few
-    single reads of an address that answered. Only asked for after a slow read,
-    to say whether the window of requests is doing its work."""
+    single reads of an address that answered, and how many reads that sent. Only
+    asked for after a slow read, to say whether the window of requests is doing
+    its work. The reads reach the desk like any other, so the preview's line
+    counts them."""
     answered = [a for a, r in (plan_read.replies if plan_read is not None else {}).items()
                 if r is not None and not getattr(r, "is_transport_error", False)
                 and getattr(r, "error", None) is None]
     answered += list((plan_read.values if plan_read is not None else {}))
     if not answered:
-        return None
+        return None, 0
     address = answered[0]
     took = []
+    sent = 0
     for _ in range(5):
         began = time.monotonic()
         reply = console.get(address)
+        sent += 1
         if reply is None or getattr(reply, "is_transport_error", False):
-            return None
+            return None, sent
         took.append(time.monotonic() - began)
     took.sort()
-    return took[len(took) // 2]
+    return took[len(took) // 2], sent
 
 
 def _dump_values_to_reread(targets: list[WriteTarget], dumped: dict, texts: dict,
@@ -4255,7 +4367,7 @@ def _recheck_skipped(console, targets: list[WriteTarget], records: list, pending
     mode carries its partner, a link copies a pair's settings -- and a skipped
     setting is never read back, so without this a knock-on would be left
     wrong with nobody told. One that moved is written and read back like any
-    other, and journalled with the value it held before the run, so Undo puts
+    other, and journaled with the value it held before the run, so Undo puts
     back what was there. Its record takes the skipped one's place, at the end
     of the journal: the last thing the run wrote."""
     from atoo import console as osc
@@ -4299,10 +4411,11 @@ def _recheck_skipped(console, targets: list[WriteTarget], records: list, pending
         written, check, abort_reason = _write_and_read_back(
             console, target, intended, record.prior_value,
             datetime.now(timezone.utc).isoformat(), record.forced_by)
+        if written is not None:
+            records.remove(record)
+            records.append(written)
         if abort_reason is not None:
             return abort_reason, moved
-        records.remove(record)
-        records.append(written)
         if check is not None:
             pending.append(check)
         moved.append(f"{target.description} (it read {value!r})")
@@ -4313,8 +4426,9 @@ def _write_and_read_back(console, target: WriteTarget, intended_value, prior_val
                          timestamp: str, forced: "str | None"):
     """Write one target and read it back: `(record, check, abort_reason)`.
     `check` is a `_PendingCheck` when the read-back disagreed, for
-    `_recheck_disagreements`; `abort_reason` when the connection failed (no
-    record then)."""
+    `_recheck_disagreements`; `abort_reason` when the connection failed --
+    with no record when the write never went out, and an `unreadable` one
+    when it went out and its readback failed."""
     # The mark goes here, before the write: any datagram the client
     # receives from now on is a candidate answer to THIS write, and
     # anything it already had is not (see `_late_confirmation`).
@@ -4369,7 +4483,15 @@ def _write_and_read_back(console, target: WriteTarget, intended_value, prior_val
             readback_source = "late_reply"
 
     if readback_reply is not None and readback_reply.is_socket_error:
-        return None, None, (
+        # The write was sent, and whether it landed is unknown: journaled as
+        # `unreadable` -- what that status is for -- so Undo looks at it
+        # rather than never knowing it went out.
+        return WriteRecord(
+            address=target.address, description=target.description,
+            value_type=target.value_type, method=method, ack=ack,
+            prior_value=prior_value, intended_value=intended_value, readback_value=None,
+            status="unreadable", timestamp=timestamp, forced_by=forced,
+        ), None, (
             f"{readback_reply.args[0] if readback_reply.args else 'socket error'} "
             f"(the write to {target.address} was sent -- whether it landed is unknown)"
         )
@@ -4440,7 +4562,7 @@ def _recheck_disagreements(console, pending: list[_PendingCheck], *,
         if phase is not None:
             phase.finish_address(answered=reply is not None and not reply.is_transport_error)
         if reply is not None and reply.is_socket_error:
-            # The writes are all done and journalled; there is nothing
+            # The writes are all done and journaled; there is nothing
             # left to abort. Stop re-checking, leave the verdicts as
             # recorded (the conservative direction), and say so.
             lost_connection = True
@@ -4490,6 +4612,160 @@ RECHECK_PHASE = "reading back again what disagreed"
 SKIPPED_RECHECK_PHASE = "checking what was already set still is"
 
 
+#: How often, at most, a real run saves its journal while it writes.
+JOURNAL_SAVE_SECONDS = 1.0
+#: The `abort_reason` of a run the operator stopped.
+STOPPED_REASON = "you pressed Stop"
+INTERRUPTED_REASON = "interrupted (Ctrl-C)"
+#: What a journal saved while its run is still writing says, so a run that
+#: dies without closing it (the process killed) leaves a journal that reads
+#: as what it is. The run's last save replaces it.
+UNFINISHED_REASON = ("the run did not finish: Atoo stopped before it could close this "
+                     "journal, so its rows are the writes recorded up to then")
+#: The first words of the abort reasons that are not about the connection,
+#: which `ApplyResult.summary()` says as they are.
+ERROR_REASON = "stopped by an error"
+_OWN_WORDS = ("the run did not finish", ERROR_REASON)
+
+
+class _Run:
+    """What `apply_plan` has done so far, held outside its body so a run that
+    is stopped partway is still journaled: the records, the
+    warnings, and the write in flight. `save()` writes the journal as the run
+    goes (at most every `JOURNAL_SAVE_SECONDS`), marked unfinished; the
+    run's last save, through `_finish`, replaces it."""
+
+    def __init__(self, journal_path: "str | None", dry_run: bool, *, scope=None,
+                 desk=None, model_check=None, console=None) -> None:
+        self.journal_path = journal_path
+        self.dry_run = dry_run
+        self.scope, self.desk, self.model_check = scope, desk, model_check
+        self.console = console
+        self.records: list[WriteRecord] = []
+        self.warnings: list[str] = []
+        #: `(target, value, prior, timestamp, forced)` while a write is on the wire.
+        self.in_flight: "tuple | None" = None
+        self._saved_at = 0.0
+
+    def save(self, force: bool = False) -> None:
+        if self.dry_run or self.journal_path is None:
+            return
+        now = time.monotonic()
+        if not force and now - self._saved_at < JOURNAL_SAVE_SECONDS:
+            return
+        self._saved_at = now
+        _write_journal(self.journal_path, self.result(UNFINISHED_REASON))
+
+    def result(self, reason: str, stopped: bool = False) -> "ApplyResult":
+        """The run as it stands, stopped for `reason`. A write that was on the
+        wire is recorded as `unreadable` -- sent, its fate unknown -- so an
+        undo looks at it: undo's guard reads the desk before it reverses
+        anything, and an address still at its old value is left alone."""
+        records = list(self.records)
+        if self.in_flight is not None:
+            target, value, prior, timestamp, forced = self.in_flight
+            method = ("node" if _format_for_node_command(target.value_type, value) is not None
+                      else "param")
+            records.append(WriteRecord(
+                address=target.address, description=target.description,
+                value_type=target.value_type, method=method, ack=None,
+                prior_value=prior, intended_value=value, readback_value=None,
+                status="unreadable", timestamp=timestamp, forced_by=forced))
+        console = self.console
+        return ApplyResult(
+            dry_run=self.dry_run, writes=records, journal_path=self.journal_path,
+            warnings=list(self.warnings), aborted=True, abort_reason=reason, stopped=stopped,
+            replies_discarded=getattr(console, "replies_discarded", 0),
+            replies_used=getattr(console, "replies_used", 0),
+            scope=self.scope, desk=self.desk, model_check=self.model_check)
+
+
+class _RunStopped(Exception):
+    """Stop was pressed while the run was reading, before or between its
+    writes (`_StopAwarePhases`)."""
+
+
+class _StopAwarePhases:
+    """A real run's `phases`, whose every address step looks at the run's
+    Stop first, so a Stop pressed during the read before the
+    writes -- half a minute on a WING Compact -- ends the run there rather
+    than when the writes begin. A read writes nothing, so stopping one
+    partway leaves nothing to journal but what the run has recorded."""
+
+    def __init__(self, phases) -> None:
+        self._phases = phases
+
+    def start(self, label: str, total: int, *, writes: bool = False):
+        return _StopAwarePhase(self._phases.start(label, total, writes=writes))
+
+
+class _StopAwarePhase:
+    def __init__(self, inner) -> None:
+        object.__setattr__(self, "_inner", inner)
+
+    def start_address(self, address: str) -> None:
+        if _stop_requested():
+            raise _RunStopped
+        self._inner.start_address(address)
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    def __setattr__(self, name: str, value) -> None:
+        setattr(self._inner, name, value)
+
+
+def _journalled(apply_function):
+    """`apply_plan`'s guard: a run stopped by Ctrl-C returns as
+    a stopped, aborted result with its journal written; one stopped by any
+    other exception writes its journal, marked aborted with the error, and
+    re-raises. Either way the writes that landed are on disk for Undo."""
+
+    @functools.wraps(apply_function)
+    def run_apply(plan, console, **kwargs):
+        run = _Run(kwargs.get("journal_path"), kwargs.get("dry_run", True),
+                   scope=kwargs.get("journal_scope"), desk=kwargs.get("desk"),
+                   model_check=kwargs.get("model_check"), console=console)
+        if not run.dry_run:
+            from atoo.progress import NO_PHASES
+
+            kwargs["phases"] = _StopAwarePhases(kwargs.get("phases") or NO_PHASES)
+        try:
+            return apply_function(plan, console, _run=run, **kwargs)
+        except _RunStopped:
+            return _finish(run.result(STOPPED_REASON, stopped=True))
+        except KeyboardInterrupt:
+            return _finish(run.result(INTERRUPTED_REASON, stopped=True))
+        except BaseException as exc:
+            if not run.dry_run and run.journal_path is not None:
+                _finish(run.result(f"{ERROR_REASON}: {type(exc).__name__}: {exc}"))
+            raise
+
+    return run_apply
+
+
+def abort_line(reason: "str | None", stopped: bool) -> str:
+    """The first line of a summary of a run that stopped partway: STOPPED for
+    the operator's stop, the reason as it is when it is not about the
+    connection, else the connection's."""
+    reason = reason or ""
+    if stopped:
+        return f"STOPPED: {reason}."
+    if reason.startswith(_OWN_WORDS):
+        return f"ABORTED: {reason}."
+    return f"ABORTED: lost the connection to the console ({reason})."
+
+
+def _stop_requested() -> bool:
+    """Whether the run's Stop was pressed (`progress.stop_scope`: the UI's
+    runner sets one for every command it runs)."""
+    from atoo.progress import current_stop_signal
+
+    signal = current_stop_signal()
+    return signal is not None and signal.stopped
+
+
+@_journalled
 def apply_plan(
     plan: dict,
     console,
@@ -4508,6 +4784,7 @@ def apply_plan(
     init_model: str | None = None,
     init_token: str | None = None,
     phases=None,
+    _run: "_Run | None" = None,
 ) -> ApplyResult:
     """Apply a plan (a generated plan.json, per plan_schema) to a live
     console, or preview it without changing anything.
@@ -4594,6 +4871,16 @@ def apply_plan(
     `records` holds only the addresses actually evaluated before the
     connection died, never a placeholder for the ones that weren't.
 
+    A desk that goes quiet partway is a socket error too: the
+    client asks `/?` after three unanswered requests and answers every
+    request after an unanswered one with the gone reply
+    (`console.WingConsole._desk_gone`), so it stops the run the
+    same way; so do the run's Stop
+    (`progress.stop_scope`, before each setting) and Ctrl-C (`_journalled`,
+    which returns the run as it stands with `stopped` set). The journal is
+    saved as the run goes (`_Run.save`) and records `aborted`, so whatever
+    ends the run, the writes that landed are on disk for Undo.
+
     `clean_output_sockets` (default None): opt-in
     ONLY -- a decision of 2026-09-19: option B must be turned on, not the
     default. None (the default) behaves exactly as
@@ -4612,7 +4899,7 @@ def apply_plan(
 
     `target_filter` (default None): a predicate over
     `WriteTarget`. When given, every target it rejects is dropped BEFORE
-    the loop -- not read, not written, not journalled -- so this function
+    the loop -- not read, not written, not journaled -- so this function
     never so much as sends a GET to an address the caller does not own.
     This is how `atoo/amend.py` writes only the strips an amend is
     adding while a show is running, and it is the mechanism FR-2.2 is
@@ -4672,7 +4959,7 @@ def apply_plan(
     (`PREVIEW_PHASE`) or the reset's writes and the plan's writes
     (`RESET_WRITE_PHASE`, `WRITE_PHASE`; each write is read back as it
     goes), then the second look at what disagreed (`RECHECK_PHASE`).
-    None is silent. It changes nothing that is read, written or journalled.
+    None is silent. It changes nothing that is read, written or journaled.
     """
     from atoo.progress import NO_PHASES
 
@@ -4716,7 +5003,7 @@ def apply_plan(
         targets = targets + list(extra_targets)
     if target_filter is not None:
         # Filtered HERE, before the loop -- so a target this run does not
-        # own is never read, never written and never journalled. A filter
+        # own is never read, never written and never journaled. A filter
         # applied any later would still have sent a GET to an address
         # belonging to somebody else's strip, and "we only read it" is not
         # a distinction worth having to explain at 6pm.
@@ -4730,6 +5017,7 @@ def apply_plan(
     # What a preview must not ask the desk for: plan values under a selector (an FX
     # slot's model) that the desk holds at another value, which do not exist yet.
     resends_at_start = getattr(console, "resends", None)
+    probes_at_start = getattr(console, "probes", None)
     # A console that takes several requests at once has every
     # baseline read up front, in one pass -- a preview and a real run alike.
     # A real run used to read each just before its write, one round trip per
@@ -4809,9 +5097,14 @@ def apply_plan(
     reset_started = time.monotonic()
     reset_seconds: float | None = None
 
-    records: list[WriteRecord] = []
+    run = _run if _run is not None else _Run(journal_path, dry_run, scope=journal_scope,
+                                             desk=desk, model_check=model_check, console=console)
+    # The run's own list, so a stop partway still journals it.
+    records: list[WriteRecord] = run.records
+    run.warnings = warnings
     pending: list[_PendingCheck] = []
     abort_reason: str | None = None
+    stopped = False
     # Governed values whose baseline was read BEFORE their
     # selector was written (address -> that reply), and which selector
     # forces each one to be written (address -> selector address).
@@ -4880,14 +5173,19 @@ def apply_plan(
 
     def step_done() -> None:
         nonlocal in_flight
+        run.save()
         if in_flight:
             last = records[-1] if len(records) > records_before else None
             phase.finish_address(answered=last is None
                                  or not last.status.startswith("unreadable"))
             in_flight = False
 
+    run.save(force=True)
     for index, target in enumerate(targets):
         step_done()
+        if not dry_run and _stop_requested():
+            abort_reason, stopped = STOPPED_REASON, True
+            break
         if (index == 0 and (prefetched is None or not dry_run)) or (
                 not dry_run and reset is not None and index == reset_phase):
             finish_phase()
@@ -5071,7 +5369,7 @@ def apply_plan(
         # the model it leaves (a PSE gate's depth and fast) and shows the
         # new model's defaults; Undo would put the model back and find the
         # old model's values gone. They are read now, while they are there,
-        # and journalled, so Undo restores them after the selector.
+        # and journaled, so Undo restores them after the selector.
         if is_model_selector and present is not None:
             written_here = {t.address for t in targets}
             for leaf in sorted(present):
@@ -5098,11 +5396,14 @@ def apply_plan(
         if abort_reason is not None:
             break
 
+        run.in_flight = (target, intended_value, prior_value, timestamp, forced)
         record, check, abort_reason = _write_and_read_back(
             console, target, intended_value, prior_value, timestamp, forced)
+        run.in_flight = None
+        if record is not None:
+            records.append(record)
         if abort_reason is not None:
             break
-        records.append(record)
         if check is not None:
             pending.append(check)
 
@@ -5117,7 +5418,7 @@ def apply_plan(
             shown = "; ".join(moved[:10]) + (f"; and {len(moved) - 10} more"
                                              if len(moved) > 10 else "")
             warnings = warnings + [
-                f"INFO {len(moved)} setting(s) the run had found already set changed on the desk "
+                f"NOTE {len(moved)} setting(s) the run had found already set changed on the desk "
                 f"while it wrote, and were written and read back: {shown}"]
 
     if pending and abort_reason is None:
@@ -5147,26 +5448,32 @@ def apply_plan(
         else:
             path = ("node dumps for the plan's settings; this console has no initialized "
                     "capture, so there is no reset")
+        lone = None
+        if isinstance(window, int) and window > 1 and stats.seconds > SLOW_READ_SECONDS:
+            # Its reads are counted with the rest, and counted before the resends
+            # are, so the line says every request the desk received.
+            lone, timing_reads = _lone_request_seconds(console, plan_read)
+            stats.singles += timing_reads
         resends_now = getattr(console, "resends", None)
         if isinstance(resends_now, int) and isinstance(resends_at_start, int):
             stats.resends = resends_now - resends_at_start
-        lone = (_lone_request_seconds(console, plan_read)
-                if isinstance(window, int) and window > 1 and stats.seconds > SLOW_READ_SECONDS
-                else None)
+        probes_now = getattr(console, "probes", None)
+        if isinstance(probes_now, int) and isinstance(probes_at_start, int):
+            stats.probes = probes_now - probes_at_start
         warnings = warnings + [stats.line(
             path, window=window if isinstance(window, int) else 1, lone_request=lone,
             who="the preview" if dry_run else "the run, before its writes,")]
     warnings = warnings + absent.notes()
     if dump_rereads:
         warnings = warnings + [
-            f"INFO {dump_rereads:,} value(s) taken from a node dump were read again one by one: a "
+            f"NOTE {dump_rereads:,} value(s) taken from a node dump were read again one by one: a "
             "dump prints the desk's rounded text, and the rounding could have changed whether "
             "the plan's value is already held. The rest of a dump's values are shown as the "
             "dump printed them"]
 
     return _finish(ApplyResult(
         dry_run=dry_run, writes=records, journal_path=journal_path, warnings=warnings,
-        aborted=abort_reason is not None, abort_reason=abort_reason,
+        aborted=abort_reason is not None, abort_reason=abort_reason, stopped=stopped,
         replies_discarded=getattr(console, "replies_discarded", 0),
         replies_used=getattr(console, "replies_used", 0),
         scope=journal_scope, desk=desk, model_check=model_check,
@@ -5314,7 +5621,7 @@ class AbsentGoverned:
             else:
                 holds_words = f"{holds} in {first}"
             lines.append(
-                f"INFO {total:,} value(s) under {where} were not read: the desk holds "
+                f"NOTE {total:,} value(s) under {where} were not read: the desk holds "
                 f"{holds_words} and the plan sets {sets}, and those parameters do not exist "
                 "on the desk until the plan's value is set. The apply writes it first and then "
                 "each of them, so the preview shows each as a change")
@@ -5403,7 +5710,7 @@ def _selector_notes(records: list[WriteRecord]) -> list[str]:
     extra = (f"; {len(same)} of them already read the plan's value under the old selector, "
              "which the desk re-reads when the selector changes" if same else "")
     return [
-        f"INFO {len(forced)} value(s) written and read back after their selector changed "
+        f"NOTE {len(forced)} value(s) written and read back after their selector changed "
         f"({shown}){extra} -- their prior is the reading taken before the selector was written"]
 
 
@@ -5430,7 +5737,7 @@ def _gain_step_notes(records: list[WriteRecord]) -> list[str]:
                       for r, value in held[:3]) + (
         f" and {len(held) - 3} more" if len(held) > 3 else "")
     steps = sorted({_gain_step_db(r.address) for r, _ in held})
-    return [f"INFO {len(held)} preamp gain(s) snapped to the nearest step the hardware has "
+    return [f"NOTE {len(held)} preamp gain(s) snapped to the nearest step the hardware has "
             f"({', '.join(f'{x:g}' for x in steps)} dB steps): {shown} -- a preamp holds only "
             "its own steps, so the plan's value is as near as the preamp can be, and a preview "
             "after this apply reports no change for it"]
@@ -5444,7 +5751,7 @@ def _format_db(value: object) -> str:
 
 
 def _fixed_default_notes(records: list[WriteRecord]) -> list[str]:
-    """INFO lines for the fixed defaults this run writes on every plan,
+    """NOTE lines for the fixed defaults this run writes on every plan,
     once each rather than once per strip (review 2026-09-28).
 
     * C2 (R8): every strip the plan builds is put back on its MAIN input
@@ -5466,7 +5773,7 @@ def _fixed_default_notes(records: list[WriteRecord]) -> list[str]:
         read = (f"; {len(on_alt)} of them read as on their alternate before this run"
                 if on_alt else "")
         notes.append(
-            f"INFO {len(alt)} strip(s) set to their main input (not their alternate){read} -- "
+            f"NOTE {len(alt)} strip(s) set to their main input (not their alternate){read} -- "
             "a show apply means stage inputs live")
     main_routes = sum(1 for r in records
                       if ": direct Main " in r.description and r.description.endswith(" level"))
@@ -5477,16 +5784,24 @@ def _fixed_default_notes(records: list[WriteRecord]) -> list[str]:
             f"{main_routes} direct Main route(s)" if main_routes else "",
             f"{matrix_feeds} Matrix feed(s)" if matrix_feeds else "") if part)
         notes.append(
-            f"INFO {what} set to unity ({MAIN_ROUTE_LEVEL_DEFAULT_DB:g} dB), post-fader -- "
+            f"NOTE {what} set to unity ({MAIN_ROUTE_LEVEL_DEFAULT_DB:g} dB), post-fader -- "
             "apply's documented default; the conventions have no phrasing for a route's own "
             "level or tap")
     return notes
 
 
 def _write_journal(path: str, result: ApplyResult) -> None:
+    """Write `result` as the journal at `path`, whole or not at all: to a
+    file beside it, then moved over it, so a run stopped mid-save never
+    leaves half a journal. `aborted`/`abort_reason` are what
+    the undo stack reads to tell a partial run from a finished one
+    (`journal_stack`), and `stopped` says the operator stopped it."""
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "dry_run": result.dry_run,
+        "aborted": result.aborted,
+        "abort_reason": result.abort_reason,
+        **({"stopped": True} if result.stopped else {}),
         "writes": [
             {
                 "address": w.address,
@@ -5524,5 +5839,7 @@ def _write_journal(path: str, result: ApplyResult) -> None:
         payload["desk"] = result.desk
     if result.model_check is not None:
         payload["model_check"] = result.model_check
-    with open(path, "w", encoding="utf-8") as f:
+    partial = f"{path}.saving"
+    with open(partial, "w", encoding="utf-8") as f:
         json.dump(payload, f, indent=2)
+    os.replace(partial, path)

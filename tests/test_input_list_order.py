@@ -135,7 +135,7 @@ def test_build_text_keeps_crlf_quoting_and_a_last_skipped_row():
 
 def test_the_skip_finding_names_each_row():
     found = skip_finding(skipped_rows(LIST), where="input.csv")
-    assert found.severity.value == "info" and found.code == "input-list.skipped"
+    assert found.severity.value == "note" and found.code == "input-list.skipped"
     assert "Spare Vox" in found.message and "1 input-list row(s) skipped" in found.message
     assert skip_finding([]) is None
 
@@ -242,7 +242,7 @@ def test_a_build_sends_the_order_numbers_and_leaves_skipped_rows_out(
     assert "band's own number for that input" in system
 
     # One INFO, said and recorded; nothing built for it, nothing missing.
-    assert "INFO 1 input-list row(s) skipped" in err and "Spare Vox" in err
+    assert "NOTE 1 input-list row(s) skipped" in err and "Spare Vox" in err
     plan = json.loads((tmp_path / "plan.json").read_text())
     assert all(c["name"] != "Spare Vox" for c in plan["channels"])
     found = [f for f in plan["meta"]["build_findings"] if f["code"] == "input-list.skipped"]
@@ -283,25 +283,24 @@ def test_a_save_that_adds_the_column_puts_it_first():
 
 # ---- promote --------------------------------------------------------------------
 
-def test_promote_says_when_the_input_it_would_add_is_a_skipped_row(tmp_path, monkeypatch):
+def test_keeping_says_when_the_input_it_added_is_a_skipped_row(tmp_path):
+    """A change that adds an input the list has but skips (`-` in `order`): keeping it puts
+    its strip and socket on that row, adds no second one, and says the next build leaves it
+    out until the `-` is cleared."""
+    from atoo.input_list import parse_input_list
+
     (tmp_path / "input.csv").write_text(LIST)
-    header = LIST.splitlines()[0].split(",")
+    from test_amend import applied_plan, horn
 
-    class _Entry:
-        id = "j1"
-        timestamp = "2026-10-10T00:00:00"
-        aborted = False
-        change = {"text": "add Spare Vox on LCL 2"}
-
-    monkeypatch.setattr(promote, "find_change", lambda d, ref: _Entry())
-    monkeypatch.setattr(promote.journal_stack, "change_label", lambda c: "patch 1")
-    monkeypatch.setattr(promote.journal_stack, "reversed_by", lambda d, e: None)
-    monkeypatch.setattr(promote, "_read_payload", lambda e: {})
-    monkeypatch.setattr(promote, "_added_channels", lambda p: [
-        {"name": "Spare Vox", "source": {"input": "Spare Vox"},
-         "patch": {"group": "LCL", "sockets": [2]}}])
-    monkeypatch.setattr(promote, "_desk_channels", lambda p: [])
-    result = promote.promotion(tmp_path, "1")
-    assert result.rows == []
-    assert result.header == header
+    before = applied_plan()
+    (tmp_path / "plan.json").write_text(json.dumps(before))
+    after = json.loads(json.dumps(before))
+    spare = horn(20, "Spare Vox", 2)
+    spare["patch"] = {"group": "LCL", "sockets": [2], "stated": True}
+    after["channels"].append(spare)
+    result = promote.keeping(tmp_path, before, after, "patch 1")
+    rows = parse_input_list(result.sheets["input.csv"].after, include_skipped=True)
+    spare = [r for r in rows if r.name == "Spare Vox"]
+    assert len(spare) == 1 and spare[0].skipped
+    assert spare[0].channel == ("ch", 20) and spare[0].patch == "LCL 2"
     assert any("skipped ('-' in its order cell)" in line for line in result.infos)

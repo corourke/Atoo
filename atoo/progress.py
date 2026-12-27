@@ -305,7 +305,7 @@ class ReadProgress:
             parts.append("  every address answered.")
         for family, count in self.skipped_families.items():
             parts.append(
-                f"  INFO: stopped asking for {family} once {self._cutoff()} of "
+                f"  NOTE: stopped asking for {family} once {self._cutoff()} of "
                 f"them had gone unanswered while the desk kept answering; the "
                 f"other {count} were not asked. Those values are unknown -- "
                 f"not defaults.")

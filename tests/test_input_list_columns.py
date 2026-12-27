@@ -79,7 +79,7 @@ def test_a_channel_cell_places_the_strip_and_the_one_there_takes_the_strip_it_le
     assert _spot(_ch(plan, "Kick")) == ("ch", 4)
     assert _ch(plan, "Vox")["provenance"]["channel"] == "Input list channel column: CH 1 (Vox)"
     [info] = _infos(findings, "reply.channel-from-input-list")
-    assert info.severity.value == "info"
+    assert info.severity.value == "note"
     assert info.message == ("the input list's channel column puts 'Vox' on CH 1, where the build "
                             "had placed it on CH 4; the list wins, and 'Kick', which was there, "
                             "takes CH 4")

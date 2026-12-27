@@ -32,9 +32,13 @@
   // file and there must never be one -- Apply's is the only one.
 
   const SP = window.Atoo || null;
+  // Markup is built as elements: `h(tag, attrs, ...children)`.
+  const h = SP.h;
 
-  const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
-  const SEVERITY_LABEL = { error: "Error", warning: "Warning", info: "Info" };
+  // The severities as the server ranks them, through the shell.
+  const SEVERITIES = (SP && SP.severities) || { names: [], order: {}, label: {} };
+  const SEVERITY_ORDER = SEVERITIES.order;
+  const SEVERITY_LABEL = SEVERITIES.label;
 
   const el = (id) => document.getElementById(id);
 
@@ -94,7 +98,7 @@
     mute_group: "mute group name, e.g. Band",
     patch: "socket, e.g. AES50-A 12",
   };
-  const WC_SEVERITIES = ["error", "warning", "info"];
+  const WC_SEVERITIES = SEVERITIES.names;
   // The Channel cell takes a strip name, or a position, a
   // range, a whole kind, or a kind and a name (`BUS Drums`, 2026-10-01). Which
   // spellings are accepted, and which are
@@ -1180,8 +1184,8 @@
   //
   //   hiddenSevs   the Warning or Info count pill, clicked. Never Error:
   //                an error is a setting that cannot work, and hiding
-  //                every one at once is unsafe. (To allow it, add "error"
-  //                to SUPPRESSIBLE_SEVS and make its pill a button.)
+  //                every one at once is unsafe. (To allow it, take the
+  //                filter off SUPPRESSIBLE_SEVS and make its pill a button.)
   //   suppressed   one finding's box, ticked; keyed by findingKey (rule id
   //                + addresses), so it stays hidden while the same fault
   //                stands. When that fault CLEARS its suppression goes with
@@ -1190,7 +1194,7 @@
   //
   // A hidden finding is in no count but its pill's "(n hidden)", tints
   // nothing, sets no page state, and never flashes.
-  const SUPPRESSIBLE_SEVS = ["warning", "info"];
+  const SUPPRESSIBLE_SEVS = SEVERITIES.names.filter((sev) => sev !== "error");
   const hiddenSevs = new Set();
   const suppressed = new Set();
 
@@ -1402,8 +1406,8 @@
   // The counts are what the table shows; what is hidden (by its box or
   // by its pill) is beside them: "4 Warning (2 hidden)".
   function updateCounts() {
-    const counts = { error: 0, warning: 0, info: 0 };
-    const hidden = { error: 0, warning: 0, info: 0 };
+    const counts = Object.fromEntries(SEVERITIES.names.map((sev) => [sev, 0]));
+    const hidden = Object.fromEntries(SEVERITIES.names.map((sev) => [sev, 0]));
     for (const f of shown.values()) {
       if (counts[f.severity] === undefined) continue;
       if (isHidden(f)) hidden[f.severity] += 1;
@@ -1489,43 +1493,44 @@
   }
 
   function sheetLinks(f) {
-    if (f.rule_id !== SHEET_DIFFERS) return "";
-    const row = planRowId(f.strip);
-    return '<span class="row-actions">' +
-      '<button type="button" class="link-btn" data-sheet-go="apply" ' +
-      'title="Go to Apply and run the full build\'s preview of what would change">Open in Apply</button>' +
-      '<button type="button" class="link-btn" data-sheet-go="build" data-row="' + escapeHtml(row) + '" ' +
-      'title="Go to Build\'s step 04, on this row">Show in Build 04</button></span>';
+    if (f.rule_id !== SHEET_DIFFERS) return null;
+    return h("span", { class: "row-actions" },
+      h("button", { type: "button", class: "link-btn", "data-sheet-go": "apply",
+                    title: "Go to Apply and run the full build's preview of what would change" }, "Open in Apply"),
+      h("button", { type: "button", class: "link-btn", "data-sheet-go": "build", "data-row": planRowId(f.strip),
+                    title: "Go to Build's step 04, on this row" }, "Show in Build 04"));
   }
 
-  function findingHtml(f) {
+  // The finding's words in the Finding cell: its claim, its why, the links
+  // a sheet finding carries, and each built-in folded under it.
+  function findingCell(f) {
     const parts = splitFinding(f);
-    let html = '<span class="row-claim">' + escapeHtml(parts.claim) + "</span>" +
-      '<span class="row-why">' + escapeHtml(parts.why) + "</span>" + sheetLinks(f);
-    for (const g of f.also || []) {
-      html += '<span class="finding-also">Also <code>' + escapeHtml(g.rule_id) + "</code> " +
-        escapeHtml(sentenceCase(g.title)) + ": " + escapeHtml(g.detail) + "</span>";
-    }
-    return html;
+    return h("td", { class: "col-title" },
+      h("span", { class: "row-claim" }, parts.claim),
+      h("span", { class: "row-why" }, parts.why),
+      sheetLinks(f),
+      (f.also || []).map((g) => h("span", { class: "finding-also" }, "Also ", h("code", null, g.rule_id),
+        " ", sentenceCase(g.title), ": ", g.detail)));
   }
 
   // In this table, and only here, the
   // severity tag is the large solid, to be read across the room. An info
   // has no solid: it keeps its tint, so a row of notes stays calm. The
   // rule id is a readout.
-  function rowHtml(f) {
+  function rowCells(f) {
     const sevLabel = SEVERITY_LABEL[f.severity] || f.severity;
     const parts = splitFinding(f);
     const solid = f.severity === "error" || f.severity === "warning" ? " solid" : "";
-    return (
-      '<td class="col-hide"></td>' +
-      '<td class="col-sev"><div class="sev-cell"><span class="sev big' + solid + " sev-" + f.severity + '">' + sevLabel + "</span></div></td>" +
-      '<td class="col-where"><span class="row-where">' + escapeHtml(parts.where || "\u2014") + "</span></td>" +
-      '<td class="col-title">' + findingHtml(f) + "</td>" +
-      '<td class="col-rule"><span class="readout">' + escapeHtml(f.rule_id) + '</span><span class="row-cat">' +
-        escapeHtml(f.category) + "</span></td>" +
-      '<td class="col-since">' + relativeTime(f._since) + "</td>"
-    );
+    return [
+      h("td", { class: "col-hide" }),
+      h("td", { class: "col-sev" }, h("div", { class: "sev-cell" },
+        h("span", { class: "sev big" + solid + " sev-" + f.severity }, sevLabel))),
+      h("td", { class: "col-where" }, h("span", { class: "row-where" }, parts.where || "\u2014")),
+      findingCell(f),
+      h("td", { class: "col-rule" }, h("span", { class: "readout" }, f.rule_id),
+        h("span", { class: "row-cat" }, f.category)),
+      h("td", { class: "col-since" }, relativeTime(f._since)),
+    ];
   }
 
   // Notes about the session itself -- which strip a scoped
@@ -1594,7 +1599,7 @@
     for (const g of ordered) {
       const part = document.createElement("span");
       part.className = "watch-note watch-note-" + g.severity;
-      if (g.severity !== "info") {
+      if (g.severity !== "note") {
         const badge = document.createElement("span");
         badge.className = "sev sev-" + g.severity;
         badge.textContent = SEVERITY_LABEL[g.severity];
@@ -1633,11 +1638,6 @@
     renderAboutLine();
   }
 
-  function escapeHtml(s) {
-    const div = document.createElement("div");
-    div.textContent = s == null ? "" : String(s);
-    return div.innerHTML;
-  }
 
   // The sentence under an empty table. It depends on whether Start is live,
   // which follows the bundle bar's console, so it is drawn again when that
@@ -1696,7 +1696,7 @@
         tr = document.createElement("tr");
         tr.dataset.key = key;
         tr.className = "sev-row-" + f.severity;
-        tr.innerHTML = rowHtml(f);
+        tr.append(...rowCells(f));
         tr.querySelector(".col-hide").appendChild(makeHideCheck(f, false));
         if (f._isNew) {
           f._isNew = false;
@@ -1710,8 +1710,8 @@
         // still too low reads its current level, and a built-in folding
         // under it, or leaving it, shows here.
         const cell = tr.querySelector(".col-title");
-        const detail = findingHtml(f);
-        if (cell.innerHTML !== detail) cell.innerHTML = detail;
+        const now = findingCell(f);
+        if (cell.innerHTML !== now.innerHTML) cell.replaceWith(now);
       }
       // appendChild moves an existing row, so appending in sorted order
       // re-orders the whole table. A row fading out (clearRow) is no
@@ -1873,10 +1873,11 @@
   // on the desk" from "something needs attention" -- by how it looks, not
   // by a label. The rows carry it (tinted and barred in their severity's
   // colour); the page carries one state, `body[data-watch-worst]`: none or
-  // info (calm), warning, error; idle and starting (neutral); stale (no
-  // reading for a while -- the table greys out, never calm).
+  // info (calm; a note is none), warning, error; idle and starting
+  // (neutral); stale (no reading for a while -- the table greys out, never
+  // calm).
   function renderStatus() {
-    const counts = { error: 0, warning: 0, info: 0 };
+    const counts = Object.fromEntries(SEVERITIES.names.map((sev) => [sev, 0]));
     for (const f of shown.values()) {
       if (counts[f.severity] !== undefined && !isHidden(f)) counts[f.severity] += 1;
     }
@@ -1888,7 +1889,7 @@
     else if (counts.warning) worst = "warning";
     else worst = counts.info ? "info" : "none";
     document.body.dataset.watchWorst = worst;
-    renderVerdict(worst);
+    renderVerdict(worst, counts);
   }
 
   // ---- The verdict bar ------------------
@@ -1896,7 +1897,9 @@
   // Communicate 'All OK' or 'Trouble' at a
   // glance. One word at the head of the table, in the severity's colour:
   // TROUBLE with any error, WARNING with warnings only, ALL OK with
-  // neither (an info is a note, not trouble); NOT WATCHING, grey, before
+  // neither (an info or a note is not trouble, so the word stays about
+  // problems, with the INFO and NOTE counts on the pills beside it:
+  // `ALL OK · 3 INFO`); NOT WATCHING, grey, before
   // Start. Then the first open finding, in words. Two states the drawing
   // has no word for are said in grey rather than guessed at: STARTING
   // before the first reading, and NO READING when readings have stopped
@@ -1923,7 +1926,7 @@
     return best;
   }
 
-  function renderVerdict(worst) {
+  function renderVerdict(worst, counts) {
     if (!verdictBar) return;
     const [cls, word] = VERDICT[worst] || VERDICT.idle;
     verdictBar.className = "verdict-bar" + (cls ? " " + cls : "");
@@ -1936,7 +1939,13 @@
         const parts = splitFinding(f);
         line = joinWhere(parts.where, parts.claim);
       }
-    } else if (worst === "none" || worst === "info") {
+    } else if (worst === "info") {
+      // An INFO is the desk differing from the plan, or
+      // something to check -- the desk is in working order.
+      const n = (counts && counts.info) || 0;
+      line = "Nothing on this desk is wrong. " + n + " to review: where it differs from the " +
+        "plan, or something to check.";
+    } else if (worst === "none") {
       line = "Nothing on this desk is out of place.";
     } else if (worst === "starting") {
       line = "Waiting for the first reading.";
@@ -2064,10 +2073,11 @@
       return;
     }
     const n = read.waiting || 0;
-    sheetReadLine.innerHTML = "Read " + escapeHtml(read.sheet) + " at " + escapeHtml(clockTime(read.read_at)) +
-      ", after its Save at " + escapeHtml(clockTime(read.saved_at)) + " in Build 04: <strong>" +
-      (n ? n + (n === 1 ? " change waits" : " changes wait") + " for Apply."
-        : "nothing waits for Apply.") + "</strong>";
+    sheetReadLine.replaceChildren(
+      `Read ${read.sheet} at ${clockTime(read.read_at)}, after its Save at ${clockTime(read.saved_at)} ` +
+      "in Build 04: ",
+      h("strong", null, n ? n + (n === 1 ? " change waits" : " changes wait") + " for Apply."
+        : "nothing waits for Apply."));
     sheetReadLine.hidden = false;
   }
 

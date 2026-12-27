@@ -206,7 +206,7 @@ def test_a_bundle_opens_on_the_conventions_file_its_plan_was_built_from(tmp_path
     assert data["stack"][0]["display_source"] == "recorded in my-show/plan.json"
     # ...and the disagreement with the config announces itself.
     info = _finding(data, "build.conventions-from-plan")
-    assert info["severity"] == "info"
+    assert info["severity"] == "note"
     assert "house-B.md" in info["message"] and "house-A.md" in info["message"]
     assert _finding(data, "build.recorded-conventions-edited") is None
 
@@ -276,7 +276,7 @@ def test_a_moved_bundle_finds_the_file_by_its_absolute_path_and_says_so(tmp_path
     _record(show, house, relative="../nowhere/house-A.md")
     data = _sources(show, None)
     assert data["conventions"]["path"] == str(house)
-    assert _finding(data, "build.recorded-conventions-moved")["severity"] == "info"
+    assert _finding(data, "build.recorded-conventions-moved")["severity"] == "note"
 
 
 def test_a_bundle_moved_with_its_house_file_resolves_relatively(tmp_path):
@@ -322,7 +322,7 @@ def test_a_typed_path_still_wins_over_the_plan_and_says_so(tmp_path):
     assert data["conventions"]["path"] == str(typed)
     assert data["conventions"]["display_origin"] == "loaded here"
     info = _finding(data, "build.conventions-not-plan")
-    assert info["severity"] == "info"
+    assert info["severity"] == "note"
     assert "house-A.md" in info["message"]
 
 

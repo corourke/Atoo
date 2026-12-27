@@ -456,17 +456,20 @@ class PlanChanges:
                 "notes": list(self.notes) + ([GRADING_NOTE] if self.strips else []),
                 "strips": [s.to_dict() for s in self.strips]}
 
-    def render(self, *, all_values: bool = False, against: str = "plan.previous.json") -> list[str]:
-        """The CLI's "Changed since the last build" section, one line each."""
+    def render(self, *, all_values: bool = False, against: str = "plan.previous.json",
+               title: str = "Changed since the last build") -> list[str]:
+        """The CLI's "Changed since the last build" section, one line each.
+        `title` heads it for another writer of plan.json ("What
+        this Save of busses.csv changed in plan.json")."""
         if not self.strips:
             # The notes still print: how this was graded (a fallback, a
             # changed console model) matters even when nothing changed.
-            return ([f"Changed since the last build: nothing -- every strip matches {against}."]
+            return ([f"{title}: nothing -- every strip matches {against}."]
                     + [line for note in self.notes for line in _wrapped(INFO, note)])
         c = self.counts()
         parts = [f"{c[k]} {k}" for k in (ADDED, REMOVED, CHANGED, MOVED) if c[k]]
         n = len(self.strips)
-        head = (f"Changed since the last build -- {n} strip{'s' if n != 1 else ''} "
+        head = (f"{title} -- {n} strip{'s' if n != 1 else ''} "
                 f"against {against}: {', '.join(parts)}")
         if c["unasked"]:
             head += f"; {c['unasked']} not asked for"

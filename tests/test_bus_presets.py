@@ -388,7 +388,7 @@ def test_an_fx_bus_not_as_planned_is_a_warning(library, change, words):
             if f.rule_id == "CV015"] == []
     found = [f for f in diff_against_plan(ConsoleState({**_desk_as_applied(plan), **change}), plan)
              if f.rule_id == "CV015"]
-    assert [f.severity.value for f in found] == ["warning"]
+    assert [f.severity.value for f in found] == ["info"]
     for word in words:
         assert word in found[0].message
 

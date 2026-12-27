@@ -21,11 +21,13 @@ Atoo itself:
 
 - **Writes only when you arm it.** `apply`, `patch`, `amend` and `undo`
   preview by default and write only with `--confirm`, or the browser's
-  arming checkbox; every write is journalled and can be undone.
+  arming checkbox; every write is journaled and can be undone.
 - **`atoo ui` answers only this laptop** unless you start it with
   `--host`. With `--host`, another machine on that network can open
-  the page and watch, with no login. Building, applying, saving and
-  browsing files still answer only the laptop it runs on.
+  the Watch page and read it, with no login, and nothing else: it
+  cannot start or stop Watch, change the console, or read the show's
+  files and journals. Building, applying, saving and browsing files
+  answer only the laptop it runs on.
 - **Keeps your model's API key out of files.** The key is read from an
   environment variable, never from `~/.atoo.config` or a show's
   folder, so a shared show cannot carry it.

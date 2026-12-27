@@ -271,7 +271,7 @@ def test_returning_a_strip_to_free_clears_the_alternate_it_had():
 def test_an_alternate_lands_verifies_through_the_offset_and_undoes(tmp_path):
     """The whole round trip against a desk that answers `.altin` one low,
     as `in/conn/in` does (the inferred offset): written, read back as a
-    match, journalled, and reversed by undo to exactly what was there."""
+    match, journaled, and reversed by undo to exactly what was there."""
     plan = _plan_with_alts(Kick=_crd(3))
     console = DeskConsole({
         "/ch/1/in/conn/altgrp": ("OFF", "s"),
@@ -353,16 +353,7 @@ def test_a_read_asks_for_the_global_switch_once():
 # the Setup page shows it
 # ---------------------------------------------------------------------------
 
-def test_the_setup_page_shows_a_stated_alternate():
-    """The Python suite cannot see the page; this asserts the served
-    asset reads the field under the name the plan writes."""
-    from conftest import require_fastapi_testclient
-    TestClient = require_fastapi_testclient().TestClient
-    from atoo.webui import create_app
-
-    with TestClient(create_app()) as client:
-        js = client.get("/static/setup.js").text
-    assert 'ch.alt_patch ? ["Alternate", esc(patchDesc(ch.alt_patch))] : null' in js
+# Step 04 draws a stated alternate: test_channel_table_dom.py, in the browser.
 
 
 def test_an_alternate_added_in_a_rebuild_is_a_change_amend_sees():

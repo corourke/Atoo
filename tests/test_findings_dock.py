@@ -55,6 +55,7 @@ def _recorded(plan):
     meta = plan["meta"]
     verify = meta["verify_findings"]
     return (list(verify["errors"]) + list(verify["warnings"]) + list(verify["info"])
+            + list(verify.get("note") or [])
             + list(meta["critic_findings"]) + list(meta["build_findings"]))
 
 
@@ -70,7 +71,7 @@ def test_the_dock_groups_info_by_code_with_a_count_and_words(plan):
     """What the dock's INFO rows say for sixpiece: one row per code, the
     count being the items it stands for, and the words from
     `finding_groups.CODE_SUMMARIES`."""
-    infos = [f for f in _plan_findings(plan) if f["severity"] == "info"]
+    infos = [f for f in _plan_findings(plan) if f["severity"] == "note"]
     by_code: Counter = Counter()
     for f in infos:
         by_code[f["code"]] += len(f.get("members") or [f])

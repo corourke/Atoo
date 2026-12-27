@@ -297,8 +297,8 @@ def check_critic_finding(finding: Diagnostic, quotes: list[str],
 
     Found: severity kept, `where`/`category` set to the section the first
     quote sits in (what the finding dock jumps to), `line` to the quote.
-    Not found, or no quote at all: downgraded to INFO and re-coded
-    `conventions.unverified-quote`, with the original severity named.
+    Not found, or no quote at all: INFO, re-coded
+    `conventions.unverified-quote`, and said to be untrusted.
     """
     quotes = [str(q) for q in quotes or [] if str(q).strip()]
     found, missing = check_quotes(quotes, layers)
@@ -310,5 +310,5 @@ def check_critic_finding(finding: Diagnostic, quotes: list[str],
               if quotes else "quoted nothing")
     return replace(
         finding, severity=Severity.INFO, code=CODE_UNVERIFIED, category="conventions",
-        message=(f"the critic reported a problem in the conventions at {finding.severity.value}, "
-                 f"but {reason} -- downgraded to a note and not trusted: {finding.message}"))
+        message=(f"the critic reported a problem in the conventions, but {reason} -- "
+                 f"not trusted, shown so it is not lost: {finding.message}"))

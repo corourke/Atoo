@@ -315,7 +315,7 @@ def test_preview_undo_is_on_the_row_its_preview_is_in_step_two_and_undo_is_in_st
 
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", TEXT)
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_selector("#amend-review:not([hidden])", timeout=60000)
                 assert page.locator("#apply-step-3-title").inner_text() == "Arm and write"
                 assert _visible_actions(page) == ["apply-run-btn"]
@@ -385,7 +385,7 @@ def test_preview_undo_is_on_the_row_its_preview_is_in_step_two_and_undo_is_in_st
                 # the tick, and the History button is brass again.
                 page.check("#apply-arm-checkbox")
                 assert page.locator("#undo-run-btn").is_enabled()
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_selector("#undo-result", state="hidden")
                 assert page.locator("#apply-step-3-title").inner_text() == "Arm and write"
                 assert _visible_actions(page) == ["apply-run-btn"]

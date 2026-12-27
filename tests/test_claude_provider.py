@@ -243,7 +243,7 @@ def test_ollama_sends_an_explicit_num_ctx(monkeypatch):
 
     def fake_urlopen(req, timeout=None):
         seen["body"] = json.loads(req.data)
-        return _Response(json.dumps({"message": {"content": "ok"}}).encode())
+        return _Response(json.dumps({"message": {"content": "ok"}, "done": True}).encode())
 
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen", fake_urlopen)
     OllamaProvider(model="m").complete(system="s" * 4000, user="u" * 4000)
@@ -293,7 +293,7 @@ def test_an_explicit_num_ctx_is_respected(monkeypatch):
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: (
                             seen.update(body=json.loads(req.data)),
-                            _Response(json.dumps({"message": {"content": "ok"}}).encode()))[1])
+                            _Response(json.dumps({"message": {"content": "ok"}, "done": True}).encode()))[1])
     OllamaProvider(model="m", num_ctx=8192).complete(system="s", user="u")
     assert seen["body"]["options"]["num_ctx"] == 8192
 
@@ -325,7 +325,7 @@ def test_env_num_predict_unset_means_unlimited(monkeypatch):
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: (
                             seen.update(body=json.loads(req.data)),
-                            _Response(json.dumps({"message": {"content": "ok"}}).encode()))[1])
+                            _Response(json.dumps({"message": {"content": "ok"}, "done": True}).encode()))[1])
     p.complete(system="s", user="u")
     assert seen["body"]["options"]["num_predict"] == -1
 
@@ -345,7 +345,7 @@ def test_env_num_predict_set_caps_the_reply(monkeypatch):
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: (
                             seen.update(body=json.loads(req.data)),
-                            _Response(json.dumps({"message": {"content": "ok"}}).encode()))[1])
+                            _Response(json.dumps({"message": {"content": "ok"}, "done": True}).encode()))[1])
     p.complete(system="s", user="u")
     assert seen["body"]["options"]["num_predict"] == 256
 
@@ -394,7 +394,7 @@ def _route_urlopen(*, show_response: bytes | None = None, show_error: Exception 
             if show_error is not None:
                 raise show_error
             return _Response(show_response)
-        return _Response(chat_response or json.dumps({"message": {"content": "ok"}}).encode())
+        return _Response(chat_response or json.dumps({"message": {"content": "ok"}, "done": True}).encode())
 
     return fake_urlopen, calls
 
@@ -779,6 +779,7 @@ def _usage_stream(input_tokens: int, output_tokens: int, text: str) -> bytes:
          "delta": {"type": "text_delta", "text": text}},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
          "usage": {"output_tokens": output_tokens}},
+        {"type": "message_stop"},
     ]).encode()
 
 
@@ -835,7 +836,7 @@ def test_ollama_samples_at_temperature_0_with_a_seed_so_a_rerun_repeats(monkeypa
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: (
                             seen.update(body=json.loads(req.data)),
-                            _Response(json.dumps({"message": {"content": "ok"}}).encode()))[1])
+                            _Response(json.dumps({"message": {"content": "ok"}, "done": True}).encode()))[1])
     provider_from_env({"ATOO_AI_PROVIDER": "ollama"}).complete(system="s", user="u")
     assert (seen["body"]["options"]["temperature"], seen["body"]["options"]["seed"]) == (0, 42)
     provider_from_env({"ATOO_AI_PROVIDER": "ollama", "ATOO_AI_SEED": "7"}).complete(system="s", user="u")

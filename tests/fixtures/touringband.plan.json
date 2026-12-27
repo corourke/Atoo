@@ -1456,13 +1456,13 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 1",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             41
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "A",
             "sockets": [
@@ -1475,13 +1475,13 @@
         {
           "type": "dedicated_output",
           "label": "Monitor 1",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               41
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -1504,13 +1504,13 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 3",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             43
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "A",
             "sockets": [
@@ -1523,13 +1523,13 @@
         {
           "type": "dedicated_output",
           "label": "Monitor 3",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               43
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -1552,13 +1552,13 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Monitor 5",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             45
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "A",
             "sockets": [
@@ -1571,13 +1571,13 @@
         {
           "type": "dedicated_output",
           "label": "Monitor 5",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               45
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -1600,13 +1600,13 @@
       "destination": {
         "type": "dedicated_output",
         "label": "Outboard reverb send",
-        "socket": {
+        "patch": {
           "group": "A",
           "sockets": [
             25
           ]
         },
-        "sockets": [
+        "patches": [
           {
             "group": "A",
             "sockets": [
@@ -1619,13 +1619,13 @@
         {
           "type": "dedicated_output",
           "label": "Outboard reverb send",
-          "socket": {
+          "patch": {
             "group": "A",
             "sockets": [
               25
             ]
           },
-          "sockets": [
+          "patches": [
             {
               "group": "A",
               "sockets": [
@@ -1646,14 +1646,14 @@
   },
   "outputs": {
     "Main": {
-      "socket": {
+      "patch": {
         "group": "USB",
         "sockets": [
           47,
           48
         ]
       },
-      "sockets": [
+      "patches": [
         {
           "group": "USB",
           "sockets": [
@@ -1672,8 +1672,8 @@
       "index": 1
     },
     "Matrix": {
-      "socket": null,
-      "sockets": [],
+      "patch": null,
+      "patches": [],
       "fader": {
         "fader_db": null,
         "muted": null

@@ -110,7 +110,8 @@ only how they are found quickly.
 
 ## The plan an amend replaced -- entries recorded
 
-**No run replaces `plan.json`**: only a build writes it,
+**No run replaces `plan.json`**: a write to a desk never
+does (a build, a Save of a sheet and keeping a change in the show write it),
 and what a patch or an amend put on a desk is that desk's entry's
 `desk_plan` (below). What follows is how entries recorded in between behave, and they
 must still undo correctly, so all of it stays.
@@ -278,6 +279,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 
+from atoo import bundle
 from atoo.bundle import JOURNALS, PLAN
 
 #: What `index.json` is called inside `journals/`. Never an entry: the
@@ -291,8 +293,10 @@ KINDS = ("apply", "amend", "patch", "undo")
 
 #: The kinds that change a show already on a desk without replacing it: an
 #: amend (from a rebuilt plan) and a patch (a typed change).
-#: Neither writes plan.json any more -- only a build does -- so what they
-#: put on a desk is recorded by the desk's journal alone, and a full apply
+#: Neither writes plan.json itself -- a build, a Save in Build's step 04 or
+#: keeping a change in the show does, keeping the plan it replaced as
+#: plan.previous.json -- so what they put on a desk is recorded by the
+#: desk's journal alone, and a full apply
 #: that would replace them says so first (`changes_on_desk`).
 CHANGE_KINDS = ("amend", "patch")
 
@@ -507,6 +511,21 @@ def on_desk(entry: Entry, desk: dict | None) -> bool:
     return same_desk(entry.desk, desk)
 
 
+def desks_written(bundle_dir) -> list[dict]:
+    """The desks this bundle's journals were written to, each once
+    (`same_desk`), oldest first: what Watch expects to find on the line for
+    the show. Empty for a bundle with no journals."""
+    seen: list[dict] = []
+    try:
+        listed = entries(bundle_dir)
+    except (OSError, ValueError, JournalStackError):
+        return []
+    for entry in listed:
+        if entry.desk and not any(same_desk(entry.desk, other) for other in seen):
+            seen.append(entry.desk)
+    return seen
+
+
 def describe_desk(desk: dict | None) -> str:
     """One phrase naming a desk, for a refusal or a listing: its name and
     model, its serial, and where it was reached."""
@@ -584,6 +603,7 @@ def summarize(journal: dict, kind: str) -> tuple[str, int, int]:
         dry_run=bool(journal.get("dry_run")), writes=writes,
         aborted=bool(journal.get("aborted")),
         abort_reason=journal.get("abort_reason"),
+        stopped=bool(journal.get("stopped")),
     )
     line = result.summary().splitlines()[0]
     # An amend's row carries its scope, because "which strips was this
@@ -758,12 +778,12 @@ def record(bundle_dir: str | Path, kind: str, journal_path: str | Path,
     }
     serialized = json.dumps(payload, indent=2)
     try:
-        entry_path.write_text(serialized, encoding="utf-8")
+        bundle.atomic_write(entry_path, serialized)
         if not in_place:
             # The operator's own --journal file carries the same bytes,
             # `stack_entry` included: it is the same run, not a summary
             # of it, and `find()` resolves it by that id.
-            source.write_text(serialized, encoding="utf-8")
+            bundle.atomic_write(source, serialized)
     except OSError as exc:
         raise JournalStackError(
             f"couldn't write journal entry {entry_path}: {exc.strerror}") from exc
@@ -1037,7 +1057,7 @@ def _rewrite_index(directory: Path, all_entries: list[Entry]) -> list[dict]:
     if numbers:
         payload[HIGHEST_CHANGE_KEY] = max(numbers)
     try:
-        (directory / INDEX).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        bundle.atomic_write(directory / INDEX, json.dumps(payload, indent=2))
     except OSError:
         pass                              # the scan still works without it
     return lost
@@ -1500,27 +1520,24 @@ def replaced_changes_diagnostic(bundle_dir: str | Path, desk: dict | None):
     if not changes:
         return None
 
-    # A change `patch --promote` already kept is in instructions.md (and
-    # input.csv) but not yet in plan.json -- it is until the rebuilt show
-    # is built and applied -- so it is still listed, and marked, so the
-    # engineer can see which ones a rebuild will bring back by itself.
-    from atoo.promote import promoted_ids   # promote imports this module
-    promoted = promoted_ids(bundle_dir)
+    # A change kept in the show (`patch --promote`, or Keep this in the show)
+    # is in plan.json, so a full apply writes it again rather than taking it
+    # off: it is not one this warning is about.
+    from atoo.promote import kept_ids   # promote imports this module
+    kept = kept_ids(bundle_dir)
+    changes = [e for e in changes if e.id not in kept]
+    if not changes:
+        return None
 
     def name(entry: Entry) -> str:
         gone = " (journal pruned)" if entry.pruned else ""
         if entry.change:
-            label = change_label(entry.change)
-            return (f"{label} (promoted)" if entry.id in promoted else label) + gone
+            return change_label(entry.change) + gone
         return f"an amend from a rebuilt plan ({entry.id}){gone}"
 
     names = [name(e) for e in changes]
     shown = "; ".join(names[:6]) + (f"; and {len(names) - 6} more" if len(names) > 6 else "")
     on = f"on this desk ({describe_desk(desk)})" if desk else "on this desk"
-    kept = sum(1 for e in changes if e.id in promoted)
-    kept_text = (f" {kept} of them {'is' if kept == 1 else 'are'} already promoted into "
-                 "instructions.md: rebuild, and apply the rebuilt plan, to put "
-                 f"{'it' if kept == 1 else 'them'} in {PLAN}." if kept else "")
     return Diagnostic(
         severity=Severity.WARNING, code="apply.replaces-changes",
         # What an apply actually does to each kind of change (checked
@@ -1533,10 +1550,11 @@ def replaced_changes_diagnostic(bundle_dir: str | Path, desk: dict | None):
                  f"{PLAN}: {shown}. The apply writes the plan as built: a channel a change "
                  "dropped comes back, and a channel a change added stays on its strip but "
                  "is no longer tracked -- the next patch treats that strip as somebody "
-                 f"else's.{kept_text}"),
+                 "else's."),
         where=PLAN, source="apply",
-        fix=("to keep a change for good, `atoo patch --promote <change>` puts it in "
-             "instructions.md and input.csv -- then rebuild; to take an added channel off "
+        fix=("to keep a change for good, `atoo patch --promote <change>` (Keep this in the "
+             "show, on the page) puts it into plan.json and the sheets; to take an added "
+             "channel off "
              "the desk, undo that change before the apply; to drop a channel again after "
              "the apply, patch the drop again."),
     )

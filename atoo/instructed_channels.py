@@ -102,8 +102,11 @@ ROLES = ("conventions", "instructions")
 # can start with a letter, but in a sentence like "source A 40" it is how
 # an engineer writes the socket -- and the patch it produces is shown in
 # full ("AES50-A 40") in provenance and at verify, so a misreading is seen.
+# A word or two may stand between the group and the number: "local input 5", "Local XLR in 7",
+# "stage box A input 12" (`tests/test_socket_statements.py`).
 _SOCKET_IN_TEXT_RE = re.compile(
-    r"(?<![\w-])(?P<group>AES50[\s-]?[A-Ca-c]|[A-Za-z]+)[\s-]?(?P<n>\d{1,3})(?!\d)")
+    r"(?<![\w-])(?P<group>AES50[\s-]?[A-Ca-c]|[A-Za-z]+)(?:[\s-]*(?i:inputs?|ins?|xlrs?)(?![A-Za-z])){0,2}[\s-]?"
+    r"(?P<n>\d{1,3})(?!\d)")
 
 # Text a model wraps a quotation in, inside a provenance sentence.
 _QUOTED_RE = re.compile(r"'([^']{8,})'|\"([^\"]{8,})\"|“([^”]{8,})”|‘([^’]{8,})’")
@@ -621,7 +624,7 @@ def parse_strips(text: str, *, resolved_name: str = "resolved conventions") -> P
     body = strips_section(text)
     if body is None:
         return ParsedStrips([], [Diagnostic(
-            severity=Severity.INFO, code=CODE_STRIPS_MISSING, where=resolved_name,
+            severity=Severity.NOTE, code=CODE_STRIPS_MISSING, where=resolved_name,
             source="build",
             message=(f"{resolved_name} has no '## {STRIPS_HEADING}' section (it was made before "
                      "code built the strips the conventions ask for), so code builds none: a "

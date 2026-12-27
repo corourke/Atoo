@@ -91,7 +91,7 @@ plan's value, so the reset's values land under it.
 The desk is read first and only leaves whose value differs from the
 capture are written, compared with `apply._values_equal` -- the same
 type-aware, stepped-parameter tolerance apply uses to skip a write. Every
-write goes through apply's ordinary loop: written, read back, journalled
+write goes through apply's ordinary loop: written, read back, journaled
 with the value the desk held, so `undo` reverses the reset with the rest of
 the run.
 """
@@ -341,7 +341,7 @@ def no_capture_warning(model: str | None, desk_token: str | None = None) -> str:
             f"To give Atoo a capture: " + HOW_TO_CAPTURE + ".")
 
 
-NO_INIT_NOTE = ("INFO not reset to initialized first (--no-init): anything the plan does not "
+NO_INIT_NOTE = ("NOTE not reset to initialized first (--no-init): anything the plan does not "
                 "write keeps what the desk holds")
 
 
@@ -818,7 +818,7 @@ def plan_reset(console, capture: Capture, run_targets: list, *, phases=None,
         reset.known[address] = ((None, "not on the desk under its old selector")
                                 if value is None or value is ABSENT else (value, None))
 
-    # A float the reset will write is journalled with the value the desk held,
+    # A float the reset will write is journaled with the value the desk held,
     # which Undo puts back: not the dump's rounded text. Read exactly.
     exact = [leaf.address for leaf in chosen
              if leaf.value_type == "f" and leaf.address in reset.read.dump_texts]
@@ -969,7 +969,7 @@ def run_notes(reset: InitReset, records: list, *, dry_run: bool,
     elif write_seconds is not None:
         timing += (f", writing {_seconds(write_seconds)}: "
                    f"{_seconds(read.seconds + write_seconds)} in all")
-    notes = [f"INFO reset to initialized ({capture.label} capture) before the plan's writes: "
+    notes = [f"NOTE reset to initialized ({capture.label} capture) before the plan's writes: "
              + "; ".join(parts) + f"; {timing}"]
     if reset.skipped.get("unanswered"):
         notes.append(
@@ -979,7 +979,7 @@ def run_notes(reset: InitReset, records: list, *, dry_run: bool,
 
 
 def preflight_note(plan: dict, model: str | None) -> tuple[str, str]:
-    """`(code, "INFO ..." | "WARNING ...")` for Apply's pre-flight, from the
+    """`(code, "NOTE ..." | "WARNING ...")` for Apply's pre-flight, from the
     plan alone: what the reset will consider, and a worst-case time. The
     desk is not read here, so the count is an upper bound."""
     from atoo import apply as apply_module
@@ -1013,7 +1013,7 @@ def preflight_note(plan: dict, model: str | None) -> tuple[str, str]:
         read_words = no_rate_words(capture.model)
         write_words = f"has {no_rate_words(capture.model)}"
     return ("apply.init", (
-        f"INFO before writing the plan, a full apply resets the desk to the {capture.label}'s "
+        f"NOTE before writing the plan, a full apply resets the desk to the {capture.label}'s "
         f"initialized state: it reads the desk ({read_words}) and writes back "
         f"only what differs from the initialized capture, among up to {len(candidates):,} "
         f"settings the plan does not set itself ({skipped_words(skipped)} are left alone). "

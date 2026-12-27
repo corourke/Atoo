@@ -403,7 +403,7 @@ def test_audit_with_plan_withholds_out_of_scope_findings_and_says_so(tmp_path, c
     assert "[INFO] E003" not in out
     assert "but the insert is switched off" not in out
     # ...but never silently: it is still named, counted and explained.
-    assert "[INFO] S001" in out
+    assert "[NOTE] S001" in out
     assert "1 E003 (1 about an object the plan never mentions)" in out
 
 
@@ -1464,3 +1464,31 @@ def test_warnings_under_a_summary_flush_stdout_first(monkeypatch):
     cli._print_result_warnings(types.SimpleNamespace(warnings=["ch 14: socket assigned"]))
     assert events[0] == "stdout flushed"
     assert events[1] == "stderr: - ch 14: socket assigned"
+
+
+def test_a_plan_that_cannot_be_written_is_said_and_the_build_log_says_failed(
+        stub_build, tmp_path, monkeypatch, capsys):
+    """Disk full, or a read-only plan.json: the built plan cannot be saved.
+    One plain line and exit 1, and the build's log reads FAILED -- it was
+    written DONE just before -- rather than a traceback."""
+    from atoo import bundle
+
+    stub_build("smallband")
+    _copy_smallband(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    real = bundle.atomic_write
+
+    def no_space(path, data):
+        if Path(path).name == "plan.json":
+            raise OSError(28, "No space left on device")
+        return real(path, data)
+
+    monkeypatch.setattr(bundle, "atomic_write", no_space)
+    assert main(["build", "--console-model", "wing-compact", "--out", "plan.json",
+                 "--skip-verify"]) == 1
+    err = capsys.readouterr().err
+    assert "couldn't write plan.json: No space left on device" in err
+    assert "Traceback" not in err and not (tmp_path / "plan.json").exists()
+    logs = sorted((tmp_path / "builds").glob("*.json"))
+    outcome = json.loads(logs[-1].read_text())["outcome"]
+    assert outcome == {"status": "failed", "reason": "couldn't write plan.json: No space left on device"}

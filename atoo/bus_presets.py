@@ -237,7 +237,7 @@ def expand_bus(name: str, entry: dict, library) -> list[Diagnostic]:
     changed = [a for a in _ordered(overridden) if overridden[a] != explicit[a]]
     if changed:
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="preset.overridden", where=where,
+            severity=Severity.NOTE, code="preset.overridden", where=where,
             message=f"{label}: the plan's own processing wins at {len(changed)} address(es) the "
                     f"bus preset {preset.name!r} also sets -- "
                     + "; ".join(f"{a} preset {overridden[a]!r} -> plan {explicit[a]!r}"
@@ -302,7 +302,7 @@ def allocate_engines(plan: dict, only=None, taken: dict[int, str] | None = None)
         if allocation.engine is None:
             continue   # verify: fx.no-engine
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="fx.engine-allocated", where=bus_where(name),
+            severity=Severity.NOTE, code="fx.engine-allocated", where=bus_where(name),
             message=f"{insert_owner(name, entry, ins.get('point'))}: {ins['model']} goes into "
                     f"FX{allocation.engine} -- {allocation.reason}",
             source="build"))
@@ -339,7 +339,7 @@ def expand_busses(plan: dict, library, only=None,
             owner = insert_owner(name, entry, ins.get("point"))
             if ins.get("saved_on") is False and ins.get("engine"):
                 findings.append(Diagnostic(
-                    severity=Severity.INFO, code="fx.insert-switched-on", where=bus_where(name),
+                    severity=Severity.NOTE, code="fx.insert-switched-on", where=bus_where(name),
                     message=f"{owner}: the preset {preset_values(entry)['preset']!r} was saved "
                             f"with its insert bypassed; it is switched on, because an FX bus "
                             f"with its effect bypassed is silent",
@@ -349,7 +349,7 @@ def expand_busses(plan: dict, library, only=None,
                           and not fx_engines.param_type(p, v)[1]]
             if from_value and ins.get("engine"):
                 findings.append(Diagnostic(
-                    severity=Severity.INFO, code="fx.parameter-typed-from-value",
+                    severity=Severity.NOTE, code="fx.parameter-typed-from-value",
                     where=bus_where(name),
                     message=f"{owner}: {len(from_value)} of {ins.get('model')}'s parameters "
                             f"({', '.join(from_value)}) are written with the type their saved "
@@ -362,7 +362,7 @@ def expand_busses(plan: dict, library, only=None,
                 if isinstance(e, dict) and preset_values(e) and (only is None or name in only)]
     if expanded:
         findings.insert(0, Diagnostic(
-            severity=Severity.INFO, code="preset.bus-expanded", where="plan",
+            severity=Severity.NOTE, code="preset.bus-expanded", where="plan",
             message=f"{len(expanded)} bus(ses) carry a bus preset's values, resolved from "
                     f"{library.directory}: " + ", ".join(expanded),
             source="build"))

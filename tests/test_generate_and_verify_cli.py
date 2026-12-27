@@ -51,8 +51,8 @@ def stub_refused_build(stub_build) -> dict:
     plan its stub will build, so editing it here changes the build."""
     plan = stub_build("touringband")
     matrix = plan["outputs"]["Matrix"]
-    matrix["socket"] = dict(NO_SUCH_SOCKET)
-    matrix["sockets"] = [dict(NO_SUCH_SOCKET)]
+    matrix["patch"] = dict(NO_SUCH_SOCKET)
+    matrix["patches"] = [dict(NO_SUCH_SOCKET)]
     return plan
 
 
@@ -359,7 +359,7 @@ def test_generate_strategy_end_to_end_against_a_canned_model(touring, capsys, mo
 def test_critic_findings_are_printed_but_never_gate(touring, capsys, monkeypatch):
     """A critic is a model. Only deterministic code gates the console."""
     plan = json.loads(GENERATED.read_text())
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [40]}
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [40]}
     critique = json.dumps({"findings": [
         {"severity": "error", "kind": "intent", "where": "Kick",
          "message": "the conventions asked for a 60Hz high-pass, not 80"}]})
@@ -470,9 +470,26 @@ def test_build_log_never_reaches_the_critic_or_watchlist_prompt():
 
     assert tell_tale not in critic_prompt
     assert tell_tale not in watchlist_prompt
-    # The rest of the plan still reaches both -- this isn't a blanket
-    # redaction of `meta`.
+    # The rest of the plan still reaches both.
     assert "Kick" in critic_prompt and "Kick" in watchlist_prompt
+
+
+def test_of_meta_only_the_console_model_reaches_a_prompt():
+    """The build's record of itself holds paths under the user's home and
+    the snapshot's name; a review needs only which WING."""
+    from atoo import generate
+
+    plan = json.loads(GENERATED.read_text())
+    plan["meta"] = {"console_model": "wing-compact",
+                    "conventions_stack": [{"path": "/srv/show-files/house.md"}],
+                    "snapshot": "captures/private-name.snap"}
+    out = generate._plan_for_prompt(plan)
+    assert out["meta"] == {"console_model": "wing-compact"}
+    assert plan["meta"]["snapshot"] == "captures/private-name.snap"  # not mutated
+    critic_prompt = generate.critic_user(
+        "conventions text", "csv text", plan, conventions_name="c.md", input_name="i.csv")
+    assert "/srv/show-files" not in critic_prompt and "private-name" not in critic_prompt
+    assert "wing-compact" in critic_prompt
 
 
 # --------------------------------------------------------------------------
@@ -526,7 +543,7 @@ def test_meta_verify_at_generation_is_ok_when_clean(touring, monkeypatch):
     from atoo.ai_provider import FakeProvider
 
     plan = json.loads(GENERATED.read_text())
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [40]}
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [40]}
     monkeypatch.setattr("atoo.cli.provider_from_env",
                         lambda: FakeProvider(response=json.dumps(plan)))
 
@@ -597,7 +614,7 @@ def test_meta_critic_findings_populated_when_critic_finds_something(touring, cap
     test_critic_findings_are_printed_but_never_gate above, but reading the
     finding back out of `meta` rather than off stderr."""
     plan = json.loads(GENERATED.read_text())
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [40]}
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [40]}
     critique = json.dumps({"findings": [
         {"severity": "error", "kind": "intent", "where": "Kick",
          "message": "the conventions asked for a 60Hz high-pass, not 80"}]})
@@ -621,10 +638,10 @@ def test_meta_critic_findings_populated_when_critic_finds_something(touring, cap
     # The canonical diagnostic wire shape: the critic's
     # `kind` is now a stable `code` as well, and `source` records that a
     # model -- not deterministic code -- said this.
-    # The critic answered "error"; its worst is WARNING (2026-10-02):
-    # whether the desk can work is verify's call, not a model's.
+    # The critic answered "error"; a build reports the critic at INFO: whether the desk can work is verify's call, not a
+    # model's, and an opinion about the plan is something to review.
     assert meta["critic_findings"] == [
-        {"severity": "warning", "code": "critic.intent", "where": "Kick",
+        {"severity": "info", "code": "critic.intent", "where": "Kick",
          "category": "intent", "source": "critic",
          "message": "the conventions asked for a 60Hz high-pass, not 80"},
     ]
@@ -635,7 +652,7 @@ def test_meta_critic_findings_empty_list_when_critic_ran_clean(touring, monkeypa
     distinction `report.py`'s own docstring says it cannot make ('ran and found nothing' vs 'never ran' must not collapse into one
     stderr-only shrug)."""
     plan = json.loads(GENERATED.read_text())
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [40]}
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [40]}
     clean_critique = json.dumps({"findings": []})
 
     class _TwoTurnProvider:
@@ -707,6 +724,7 @@ def test_meta_verify_findings_mirrors_verdicts_errors_and_warnings(stub_build, t
         "info": [{"severity": "info", "code": "inferred.bus-width",
                   "where": "busses[MON1]", "source": "verify",
                   "message": "width set to mono"}],
+        "note": [],
     }
 
 

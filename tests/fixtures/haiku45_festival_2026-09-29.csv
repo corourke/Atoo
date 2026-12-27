@@ -1,4 +1,4 @@
-socket,name,category,type,model,phantom,notes
+patch,name,category,type,model,phantom,notes
 ,Kick,drums,Mic,Beta 91A,TRUE,
 ,Snare,drums,Mic,,FALSE,
 ,HiHat,drums,Mic,,FALSE,not patched for this event

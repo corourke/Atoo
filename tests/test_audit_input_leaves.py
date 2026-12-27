@@ -223,7 +223,7 @@ def test_audit_names_a_trim_and_a_gain_the_desk_has_moved(monkeypatch, tmp_path,
     desk.values[f"/ch/{kick['channel']}/in/set/trim"] = 6.0
     desk.values[f"/io/in/{group}/{socket}/g"] = 2.5
     out = _audit(path, capsys)
-    assert "[WARNING] CV008 Processing Contradicts Plan (2)" in out
+    assert "[INFO] CV008 Processing Contradicts Plan (2)" in out
     assert "trim is 0dB, live console reads 6dB" in out
     assert f"head-amp gain on {group} {socket} is 20dB, live console reads 2.5dB" in out
     assert "unread" not in out

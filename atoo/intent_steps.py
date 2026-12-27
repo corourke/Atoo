@@ -312,7 +312,7 @@ def _usage(provider, label: str) -> dict:
 
 
 def _say(line: str) -> None:
-    print(f"  INFO {line}", file=sys.stderr, flush=True)
+    print(f"  NOTE {line}", file=sys.stderr, flush=True)
 
 
 def _tokens(n: int | None) -> str:
@@ -378,6 +378,12 @@ def generate_plan(conventions: str, input_csv: str, *, provider, console_model: 
         named, hpf_infos = intent_build.with_stated_hpf(named, rows, conventions_text)
         named, strip_infos = intent_build.with_asked_strips(named, conventions_text, rows)
         named, order_infos = intent_build.with_stated_order(named, conventions_text, rows)
+        named, within_infos = intent_build.with_stated_within(named, conventions_text, rows)
+        # a group the reply left out is built at the last compile only: earlier steps' summaries
+        # (what the next step is told was built) stay the reply's own
+        named, member_infos = intent_build.with_stated_members(named, conventions_text, rows,
+                                                               build_missing=fill_main)
+        order_infos = [*order_infos, *within_infos, *member_infos]
         row_infos = [*value_infos, *row_infos, *pair_infos, *aux_infos, *hpf_infos, *strip_infos,
                      *order_infos]
         named, out_infos = intent_build.with_stated_outputs(named, asked, console_model, boxes, conventions_text)

@@ -171,6 +171,12 @@ def test_a_socket_error_ends_the_batch_with_every_unanswered_request_marked():
             self.sent += 1
             return self.sock.sendto(packet, addr)
 
+        def send(self, packet):         # the connected socket's
+            if self.sent == 6:
+                raise OSError("No route to host")
+            self.sent += 1
+            return self.sock.send(packet)
+
         def __getattr__(self, name):
             return getattr(self.sock, name)
 

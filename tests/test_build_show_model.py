@@ -46,7 +46,7 @@ def test_a_show_whose_plan_names_a_model_builds_without_the_flag_and_says_so(sho
     code = _build(show)
     err = capsys.readouterr().err
     assert code in (0, 2), err
-    assert "INFO console model: wing-rack, from plan.json" in err
+    assert "NOTE console model: wing-rack, from plan.json" in err
     assert "pass --console-model to build for a different WING" in err
     built = json.loads((show / bundle.PLAN).read_text())
     assert built["meta"]["console_model"] == "wing-rack"
@@ -57,7 +57,7 @@ def test_the_plan_a_failed_rebuild_moved_aside_is_read_too(show, capsys):
     code = _build(show)
     err = capsys.readouterr().err
     assert code in (0, 2), err
-    assert "INFO console model: wing-full, from plan.previous.json" in err
+    assert "NOTE console model: wing-full, from plan.previous.json" in err
 
 
 def test_the_flag_wins_over_the_plan(show, capsys):
@@ -65,7 +65,7 @@ def test_the_flag_wins_over_the_plan(show, capsys):
     code = _build(show, "--console-model", "wing-compact")
     err = capsys.readouterr().err
     assert code in (0, 2), err
-    assert "INFO console model" not in err
+    assert "NOTE console model" not in err
     built = json.loads((show / bundle.PLAN).read_text())
     assert built["meta"]["console_model"] == "wing-compact"
 
@@ -79,7 +79,7 @@ def test_a_show_with_no_model_to_take_is_refused_and_the_flag_is_named(show, cap
     assert code == 1
     assert "no console model stated" in err
     assert "--console-model wing-compact" in err
-    assert "INFO console model" not in err
+    assert "NOTE console model" not in err
 
 
 def test_a_stated_model_atoo_does_not_know_is_refused_by_name(show, capsys):

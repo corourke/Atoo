@@ -37,7 +37,7 @@ from atoo import console_facts  # noqa: E402
 from atoo import bundle as bundle_module  # noqa: E402
 from atoo.apply import _build_write_targets, full_apply_targets  # noqa: E402
 from atoo.console import OscReply  # noqa: E402
-from atoo.webui import _apply_abort_reason, create_app  # noqa: E402
+from atoo.webui import _apply_payload, create_app  # noqa: E402
 from test_apply import FakeConsole  # noqa: E402
 from webui_page import armed  # noqa: E402
 
@@ -230,11 +230,11 @@ def test_preflight_runs_verify_and_reports_both_counts(apply_client):
     # not build (`apply.full_apply_notes`), said before anyone arms it.
     assert {f["source"] for f in body["findings"]} == {"verify", "apply"}
     [full] = [f for f in body["findings"] if f["code"] == "apply.unbuilt-strips"]
-    assert full["severity"] == "info" and "unpatched from their sources" in full["message"]
+    assert full["severity"] == "note" and "unpatched from their sources" in full["message"]
     assert body["plan_path"].endswith("plan.json")
     # And the reset to initialized that comes before the plan.
     [init] = [f for f in body["findings"] if f["code"] == "apply.init"]
-    assert init["severity"] == "info"
+    assert init["severity"] == "note"
     assert "resets the desk to the WING Compact's initialized state" in init["message"]
     assert "--no-init" in init["message"]
 
@@ -738,18 +738,24 @@ def test_unreadable_addresses_are_flagged_and_warned_about(tmp_path, desk):
     assert _writes(desk) == 0
 
 
-def test_the_abort_reason_parser_reads_apply_results_own_wording():
-    """`_apply_abort_reason` reads one literal out of
-    `ApplyResult.summary()`, because `_write_journal` does not record
-    `aborted`. This pins that coupling: the wording is taken from the real
-    method, not restated here."""
-    from atoo.apply import ApplyResult
+def test_the_page_reads_an_aborted_run_from_its_journal(tmp_path):
+    """The journal carries `aborted`/`abort_reason`/`stopped`,
+    written by `_write_journal` itself, and the page reads them there -- not
+    out of the run's printed log, as it once had to."""
+    from atoo.apply import ApplyResult, WriteRecord, _write_journal
 
-    summary = ApplyResult(dry_run=False, aborted=True,
-                          abort_reason="host unreachable").summary()
-    assert _apply_abort_reason(summary.splitlines()) == "host unreachable"
-    assert _apply_abort_reason(["APPLIED: 3 address(es) evaluated, 3 written, 0 mismatch(es)."]) \
-        is None
+    landed = WriteRecord(address="/ch/1/fdr", description="ch 1 fader", value_type="f",
+                         method="node", ack="OK", prior_value=-10.0, intended_value=0.0,
+                         readback_value=0.0, status="match", timestamp="t")
+    path = tmp_path / "journal.json"
+    _write_journal(str(path), ApplyResult(dry_run=False, writes=[landed], aborted=True,
+                                          abort_reason="you pressed Stop", stopped=True))
+    journal = json.loads(path.read_text())
+    assert journal["aborted"] is True and journal["stopped"] is True
+    payload = _apply_payload(journal, str(path))
+    assert payload["aborted"] and payload["stopped"] and payload["landed"] == 1
+    assert payload["abort_reason"] == "you pressed Stop"
+    assert payload["summary"].startswith("STOPPED: you pressed Stop.")
 
 
 # ======================================================================
@@ -874,6 +880,21 @@ def test_a_failed_write_and_a_failed_preview_are_worded_apart():
     assert failed("patch", True)["message"].startswith("Patch preview failed")
     assert failed("undo", True)["message"].startswith("Undo preview failed")
     assert failed("undo", False)["code"] == "undo.failed"
+    assert failed("patch", False)["code"] == "patch.failed"
+
+
+@pytest.mark.parametrize("kind", ["apply", "patch", "undo"])
+def test_a_stopped_run_is_reported_by_its_own_kind(kind):
+    """Each kind of run has its own code for a stop part way, written out
+    whole so a search for it finds where it is made."""
+    from atoo.webui import ApplyRun
+
+    run = ApplyRun()
+    run.kind, run.preview = kind, False
+    run.result = {"aborted": True, "stopped": True, "landed": 4}
+    finding = run._partial_finding()
+    assert finding["code"] == f"{kind}.aborted"
+    assert "4 write(s) reached the desk" in finding["message"]
 
 
 def test_the_shell_embeds_the_apply_run_at_first_paint(apply_client):
@@ -1017,11 +1038,11 @@ def test_the_journals_warnings_reach_the_dock():
     payload = {"dry_run": True, "journal_path": None, "flagged": [],
                "counts": {"mismatch": 0, "unreadable": 0, "written": 0},
                "warnings": ["ch 1-4 (4 channels): patch socket was not stated",
-                            "INFO the desk is a Compact"]}
+                            "NOTE the desk is a Compact"]}
     found = [(f["severity"], f["code"], f["message"]) for f in _apply_findings(payload, "x")]
     assert found == [
         ("warning", "apply.journal-warning", "ch 1-4 (4 channels): patch socket was not stated"),
-        ("info", "apply.journal-note", "the desk is a Compact")]
+        ("note", "apply.journal-note", "the desk is a Compact")]
 
 
 def test_there_is_exactly_one_arming_control_on_the_one_screen_that_writes(assets):

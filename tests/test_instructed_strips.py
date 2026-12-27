@@ -142,7 +142,7 @@ def test_a_file_made_before_the_block_existed_builds_none_and_says_so():
     parsed = ic.parse_strips(RESOLVED_RAW, resolved_name="conventions.resolved.md")
     assert parsed.state == "missing" and parsed.strips == []
     [note] = parsed.findings
-    assert note.severity == Severity.INFO and note.code == ic.CODE_STRIPS_MISSING
+    assert note.severity == Severity.NOTE and note.code == ic.CODE_STRIPS_MISSING
 
 
 def test_a_block_that_is_not_json_is_one_warning_and_builds_none():
@@ -251,7 +251,7 @@ def test_sixpiece_gets_music_host_and_talkback_on_their_stated_strips_and_socket
     assert all((s["mode"], s["level_db"]) == ("pre", -144) for s in talkback["bus_sends"])
 
     said = [f for f in findings if f.code == "reply.instructed-strip"]
-    assert len(said) == 3 and all(f.severity == Severity.INFO for f in said)
+    assert len(said) == 3 and all(f.severity == Severity.NOTE for f in said)
     assert "stereo (two sockets (LCL 23-24) make one stereo strip)" in said[0].message
 
 
@@ -261,13 +261,13 @@ def test_sixpiece_verifies_with_each_strip_reported_as_instructed():
     assert _codes(result, "error") == []
     noted = [(f.severity.value, f.message) for f in result.findings
              if f.code == "reconcile.from-instructions"]
-    # Each is asked for verbatim with its socket, so each is an INFO.
+    # Each is asked for verbatim with its socket, so each is a NOTE.
     assert noted == [
-        ("info", f"aux 1 'MUSIC' is not on the input list; built because conventions.md says "
+        ("note", f"aux 1 'MUSIC' is not on the input list; built because conventions.md says "
                  f"{MUSIC_QUOTE!r}, on LCL 23-24 as it states"),
-        ("info", f"aux 2 'HOST' is not on the input list; built because conventions.md says "
+        ("note", f"aux 2 'HOST' is not on the input list; built because conventions.md says "
                  f"{HOST_QUOTE!r}, on LCL 20 as it states"),
-        ("info", f"aux 8 'TALKBACK' is not on the input list; built because conventions.md says "
+        ("note", f"aux 8 'TALKBACK' is not on the input list; built because conventions.md says "
                  f"{TALKBACK_QUOTE!r}, on LCL 22 as it states"),
     ]
 
@@ -327,7 +327,7 @@ def test_if_available_and_the_socket_is_taken_builds_the_strip_unpatched():
     assert validate(plan, plan_schema.PLAN_SCHEMA) == []
     [said] = [f for f in findings if f.code == "reply.instructed-strip"
               and "TALKBACK" in f.message]
-    assert said.severity == Severity.INFO
+    assert said.severity == Severity.NOTE
     assert "Left UNPATCHED" in said.message and "input list row 'Kick'" in said.message
 
     result = _verify(plan, csv)
@@ -453,7 +453,7 @@ def _build(show, monkeypatch, *extra) -> tuple[int, ScriptedProvider]:
 def test_a_build_builds_the_strips_and_records_them(show, monkeypatch, capsys):
     code, provider = _build(show, monkeypatch)
     assert code == 0
-    assert ("INFO instructed strips: 3 in conventions.resolved.md -- code builds MUSIC (aux 1), "
+    assert ("NOTE instructed strips: 3 in conventions.resolved.md -- code builds MUSIC (aux 1), "
             "HOST (aux 2), TALKBACK (aux 8)") in capsys.readouterr().err
     [(_system, user)] = provider.calls
     assert "## Strips code builds for you" in user
@@ -533,7 +533,7 @@ def test_a_music_strip_with_no_category_takes_the_playback_table_colour():
     assert music["provenance"]["category"].startswith("decided: Playback")
     said = [f for f in findings if f.code == "reply.instructed-strip"
             and f.where == "channels[MUSIC]"]
-    assert "category Playback" in said[0].message and said[0].severity == Severity.INFO
+    assert "category Playback" in said[0].message and said[0].severity == Severity.NOTE
 
 
 def test_a_music_strip_takes_the_reply_playback_colour_when_there_is_no_table():
@@ -553,3 +553,18 @@ def test_a_non_music_strip_with_no_category_gets_no_playback_colour():
                    strips=[s for s in _strips() if s.name == "HOST"],
                    instructions=SIXPIECE_INSTRUCTIONS)
     assert _strip(plan, "aux", 2)["color"] is None
+
+
+def test_an_instructed_strip_with_no_number_and_no_free_strip_is_said_and_not_built():
+    """Every channel strip is taken by the input list: a strip the
+    conventions ask for with no number of its own has nowhere to go."""
+    import dataclasses
+
+    names = [f"Input {n}" for n in range(1, 41)]
+    csv = _small_csv([(name, "Band", f"LCL {n}") for n, name in enumerate(names, 1)])
+    [music, *_rest] = _strips()
+    unplaced = dataclasses.replace(music, bank="ch", number=None)
+    findings: list = []
+    plan = _expand(_small_reply(names), csv, findings, strips=[unplaced])
+    assert music.name not in [c["name"] for c in plan["channels"]]
+    assert "reply.instructed-strip-no-room" in [f.code for f in findings]

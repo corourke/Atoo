@@ -141,9 +141,9 @@ BUSSES = {
     "Broken": {"destination": None},
 }
 OUTPUTS = {
-    "FOH": {"kind": "main", "index": 1, "socket": None},
-    "Delays": {"kind": "matrix", "index": 3, "socket": None},
-    "Loose": {"kind": None, "socket": None},
+    "FOH": {"kind": "main", "index": 1, "patch": None},
+    "Delays": {"kind": "matrix", "index": 3, "patch": None},
+    "Loose": {"kind": None, "patch": None},
 }
 
 
@@ -200,11 +200,10 @@ def test_the_plan_payload_carries_it_beside_the_plan_not_in_it(tmp_path):
 # ---- patch_key on every record -----------------------------------------
 
 
-@pytest.mark.parametrize("header", ["patch", "socket"])
-def test_every_input_list_record_carries_the_patch_key_the_table_joins_by(tmp_path, header):
+def test_every_input_list_record_carries_the_patch_key_the_table_joins_by(tmp_path):
     """`patch_key` (was `socket_key`), and the row's patch
-    under `values.patch` whatever the file's header calls the column --
-    the page knows one name. The header itself is reported as written."""
+    under `values.patch`."""
+    header = "patch"
     csv = (f"{header},name,category,type,model,phantom,notes\n"
            "AES50-A 1,Kick,drums,Mic,,FALSE,\n"
            "local 3,Vox,vocals,Mic,,TRUE,\n"
@@ -221,7 +220,7 @@ def test_every_input_list_record_carries_the_patch_key_the_table_joins_by(tmp_pa
     assert [r["values"]["patch"] for r in records] == ["AES50-A 1", "local 3", "", "nowhere 9"]
     assert all("socket" not in r["values"] for r in records)
     assert source["header"][0] == header
-    assert source["columns"][:2] == ["order", "patch"]
+    assert source["columns"][:3] == ["order", "channel", "patch"]
 
 
 # ---- the served assets -------------------------------------------------
@@ -236,12 +235,11 @@ def client():
 
 def test_setup_js_draws_channels_busses_and_outputs_as_tables(client):
     js = client.get("/static/setup.js").text
-    for text in ('id="plan-channels-table"', 'id="plan-busses-table"', 'id="plan-outputs-table"',
-                 'id="plan-rows"', "ct ct-sheet",
-                 'class="row-expand-btn"', 'class="row-detail"', 'class="row-detail-inner"',
-                 '-detail"', "setup-provenance", "colour-chip", "colour-unknown",
-                 "row-pair", "row-unplanned", "ct-unassigned", "plan.unassigned_inputs",
-                 'id="plan-input-toolbar-slot"'):
+    # Every table's drawing -- ids, rows, the expand button and its detail
+    # row -- is checked in the browser: test_channel_table_dom.py and
+    # test_sheet_tables_dom.py.
+    for text in ("setup-provenance", "colour-chip", "colour-unknown",
+                 "row-pair", "row-unplanned", "ct-unassigned", "plan.unassigned_inputs"):
         assert text in js, f"setup.js never has {text}"
     # The cards are gone, and nothing still draws one; nor the Input / Plan
     # column groups, which one editable view replaced.
@@ -256,11 +254,10 @@ def test_setup_js_reads_the_keys_the_server_adds_for_the_table(client):
     The names before an earlier change are still
     read, for a payload or plan from then. The Busses and
     Outputs rows are `GET /api/build/bus-sheet`'s `derived` rows, which
-    `sheets.bus_rows_from_plan` reads through `plan_compat` (an output's
-    `socket`/`sockets` included)."""
+    `sheets.bus_rows_from_plan` reads through `plan_outputs`."""
     js = client.get("/static/setup.js").text
     for key in ("current.channel_display", "d.patch_keys || d.socket_keys", "(d && d.sockets)",
-                "display.name_home", "r.patch_key || r.socket_key", "values.patch", "values.socket",
+                "display.name_home", "r.patch_key || r.socket_key", "values.patch",
                 "display.colour", "home.linked", "home.addresses", "home.why",
                 "home.shared_with", "colour.index", "colour.name", "colour.stated",
                 "sources.input_list.records",
@@ -273,14 +270,9 @@ def test_setup_js_reads_the_keys_the_server_adds_for_the_table(client):
 
 def test_every_table_starts_with_the_desk_number_in_its_colour(client):
     js = client.get("/static/setup.js").text
-    # The number is the first cell of every row of all three tables...
-    assert js.count('<td class="col-num">') >= 4
-    assert js.count('<th class="col-num" title=') == 2
-    # ...a stereo pair's second socket carrying the same number, quieter.
-    assert "numChip(item.d.label, item.d.colour, null, true)" in js
-    assert "num-chip-sub" in js
-    # The chip is painted by the colour name, and says it.
-    assert 'attr = ` data-colour="${esc(String(colour.name).toLowerCase())}"`;' in js
+    # The number first in every row of every table, painted by the color's
+    # name and saying it, a stereo pair's second quieter: drawn in
+    # test_channel_table_dom.py and test_sheet_tables_dom.py.
     assert "title = `Color: ${colour.name} (col ${colour.index})`;" in js
     # The Plan group's Ch # is gone: the number is the first column now.
     assert "Ch&nbsp;#" not in js
@@ -317,7 +309,7 @@ def test_every_jump_target_is_still_on_a_row_and_a_jump_opens_it(client):
     js = client.get("/static/setup.js").text
     # The id a finding's jump link names, now on the table row.
     assert 'return "plan-" + kind + "-" + String(name == null ? "" : name)' in js
-    assert 'id="${esc(id)}" data-step="plan"' in js
+    # (each row's id and `data-step`, as drawn: test_sheet_tables_dom.py)
     assert 'document.getElementById(cardId(object.kind, object.name))' in js
     # The shell tells the row it was jumped to; the table opens it.
     assert 'container.addEventListener("atoo:jump"' in js
@@ -384,16 +376,16 @@ def test_step_04_shows_the_input_lists_own_columns_in_one_view(client):
     """An earlier change, mockup revision 3: one editable view, the sheet's own
     columns in the sheet's order -- no Input / Plan groups, no Strip."""
     js = client.get("/static/setup.js").text
-    assert 'const SHEET_COLS = ["channel", "patch", "name", "category", "type", "phantom", "dca", "mute_group"];' in js
+    # The columns are the server's (`input_list.TABLE_COLUMNS`).
+    assert "sources.input_list.table_columns" in js
     for head in ('channel: "Channel"', 'patch: "Patch"', 'name: "Name"', 'category: "Category"',
                  'type: "Type"', 'phantom: "48V"', 'dca: "DCA"', 'mute_group: "Mute group"'):
         assert head in js, f"setup.js never heads a column {head}"
     header = _channel_header(js)
     assert "Socket" not in header and ">Strip<" not in header
-    assert "SHEET_COLS.map((col) => `<th class=\"subhead-sheet" in header
-    # A blank cell's placeholder is the plan's value.
-    assert "function planCellValues(ch, d, pairIndex)" in js
-    assert '` placeholder="${esc(shown[col])}" title="Blank in the input list; the plan has ${esc(shown[col])}"`' in js
+    assert "sheetCols().map((col) =>" in header
+    # A blank cell's placeholder is the plan's value: drawn in
+    # test_channel_table_dom.py.
     # The bus sheet's columns head the Busses and Mains and Matrix tables.
     # Revision 3: sources and tap fold open under the row.
     assert 'const BUS_ROW_COLS = ["name", "role", "width", "outputs"];' in js
@@ -405,31 +397,27 @@ def test_what_the_strip_column_carried_is_still_drawn(client):
     js = client.get("/static/setup.js").text
     # The plan's name for the strip, under the Name cell, only when it differs.
     assert "const deskName = row && row.values.name !== ch.name" in js
-    assert "on desk: ${esc(ch.name)}" in js
     assert "sheetCells(row, editable, planCellValues(ch, item.d, 0), deskName)" in js
-    # The pair's second row says whose it is, on the row.
-    assert "`title=\"The second input of ${esc(item.ch.name)}'s stereo pair: the same strip\">`" in js
-    # "unassigned" / "not in this plan" beside the unplaced input's name.
     assert "sheetCells(row, editable, {}, mark)" in js
-    assert ">unassigned</span>" in js and "not in this plan</span>" in js
+    # The desk name, the pair's row and "not in this plan" / "skipped" as
+    # drawn: test_channel_table_dom.py.
     css = client.get("/static/styles.css").text
     assert ".ct-desk-name {" in css
 
 
-def test_step_02_draws_patch_last_and_notes_as_an_icon(client):
+def test_step_02_draws_the_columns_in_their_one_order_and_notes_as_an_icon(client):
     html = client.get("/").text
     start = html.index('<table class="it" id="input-table">')
     head = html[start:html.index("</thead>", start)]
     heads = re.findall(r"<th(?:\s[^>]*)?>([^<]*)<", head)
-    # The desk sheets' channel, DCA and mute-group columns sit
-    # beside the input's own.
-    assert heads == ["", "Order", "Channel", "Name", "Category", "Type", "Model", "Phantom",
-                     "DCA", "Mute group", "Preset", "Notes", "Patch", ""]
+    # The one order of input.csv's columns (`input_list.ALL_COLUMNS`); the page redraws this header from the served columns.
+    assert heads == ["", "Order", "Channel", "Patch", "Name", "Category", "Type", "Model", "Phantom",
+                     "Preset", "DCA", "Mute group", "Notes", "Stagebox", ""]
     assert "Socket" not in head
     shell = client.get("/static/shell.js").text
-    # The cells follow the header: the patch drawn last, under either name.
-    assert 'const PATCH_COLUMNS = ["patch", "socket"];' in shell
-    assert "return INPUT_DISPLAY_ORDER.filter((c) => inputColumns.indexOf(c) !== -1).concat(patch);" in shell
+    # The cells follow the served columns, and so does the header.
+    assert "function inputDisplayColumns() {\n    return inputColumns;\n  }" in shell
+    assert "renderInputHead();" in shell
     # An empty Patch cell shows nothing that reads like a value.
     assert 'placeholder = "LCL 3"' not in shell
     assert 'box.title = "Where this input is patched' in shell
@@ -470,12 +458,9 @@ def test_a_stereo_channel_carries_st_and_its_partner_row_says_so(client):
     js = client.get("/static/setup.js").text
     # Stereo is what apply writes (`source.stereo`), or a two-socket patch.
     assert "(ch.source && ch.source.stereo) || (ch.patch && (ch.patch.sockets || []).length > 1)" in js
-    assert '`<span class="prop ct-st" title="${esc(title)}">`' in js
-    assert '`${stereo ? stBadge(ch) : ""}${changeChip(cardId("channel", ch.name))}</td>`' in js
-    assert "stBadge(item.ch, true)" in js
-    # The pair keeps its first row's shading, and names it.
+    # ST, "↳ ST" and `data-pair-of` as drawn: test_channel_table_dom.py.
+    # The pair keeps its first row's shading.
     assert 'if (item.type !== "pair") alt = !alt;' in js
-    assert 'data-pair-of="${esc(cardId("channel", item.ch.name))}"' in js
     css = client.get("/static/styles.css").text
     for rule in (".ct-st {", ".ct tbody tr.row-pair td.col-num"):
         assert rule in css, f"styles.css has no {rule}"
@@ -484,8 +469,8 @@ def test_a_stereo_channel_carries_st_and_its_partner_row_says_so(client):
 def test_step_04_notes_are_step_02s_icon_and_popup_with_no_second_save_path(client):
     js = client.get("/static/setup.js").text
     # The row's disclosure draws step 02's button, with the model and preset.
-    assert 'return kv([field("model", "Model"), field("preset", "Preset"), ["Notes", notesDesc(row, editable)]])' in js
-    assert "editor.noteIcon(text)" in js
+    # (the Notes button with step 02's icon, as drawn: test_channel_table_dom.py)
+    assert "SP_.noteIconNode(text)" in js
     # ...and a click opens step 02's popup on step 02's own row.
     assert "SP_.inputEditor.editNote(note.dataset.noteKey, note);" in js
     # No text box for notes is left in step 04's table.
@@ -503,9 +488,8 @@ def test_step_04_notes_are_step_02s_icon_and_popup_with_no_second_save_path(clie
 def test_step_04_has_a_48v_column_on_the_input_lists_own_tick(client):
     js = client.get("/static/setup.js").text
     # Editable, step 02's own phantom tick; a plan-only row shows the plan's.
-    assert '`<td class="${cls} col-phantom"><input type="checkbox" data-input-col="phantom" `' in js
-    assert "const on = !!(ch && ch.source && ch.source.phantom);" in js
-    assert '<span class="prop" title="Phantom power (48V) on' in js
+    # (the tick as drawn: test_channel_table_dom.py)
+    assert "const on = !!(ch.source && ch.source.phantom);" in js
     assert ".phantom-badge" not in client.get("/static/styles.css").text
 
 
@@ -514,9 +498,9 @@ def test_findings_badges_count_the_docks_findings_by_its_own_jump_targets(client
     # One Findings cell per row of every table, filled from the dock: the
     # sheet tables', and the Outputs table's per socket.
     # (A bus row's Remove row cell comes before it, as the Channels table's does.)
-    assert js.count("findingsCell(cardId(") == 2 and "+ findingsCell(id) + \"</tr>\";" in js
-    assert 'findingsCell(cardId("socket", label))' in js
-    assert js.count("FINDINGS_TH") >= 3
+    # (each row's Findings cell for its own id, as drawn:
+    # test_channel_table_dom.py and test_sheet_tables_dom.py)
+    assert js.count("findingsTh()") >= 2
     # A finding is a row's when one of its jump links lands on that row,
     # or its structured `where` names it (Apply's pre-flight links to its
     # own panel, but `channels[Snare].patch` is still Snare's row).
@@ -525,8 +509,8 @@ def test_findings_badges_count_the_docks_findings_by_its_own_jump_targets(client
             ".exec(f.where || \"\");") in js
     assert "if (!findingRowIds(f)[id]) return;" in js
     assert "if (f._resolved) return;" in js
-    for text in ('["error", "E", "error"]', '["warning", "W", "warning"]', '["info", "I", "info"]',
-                 "`<button type=\"button\" class=\"fbadge fbadge-${sev}\" data-sev=\"${sev}\"",
+    # Each severity's badge letter is its first, from the server's ladder.
+    for text in ('.map((sev) => [sev, sev.charAt(0).toUpperCase(), sev]);',
                  "SP_.showFindings(list);", "SP.onFindingsChange(paintFindingBadges);",
                  "restoreOpenRows();\n    paintFindingBadges();"):
         assert text in js, f"setup.js never has {text}"
@@ -549,8 +533,7 @@ def test_disclosure_triangles_are_bigger_and_borderless_but_still_focusable(clie
     assert "width: 32px; height: 32px;" in rule
     assert ".row-expand-btn:focus-visible { outline: 2px solid var(--accent);" in css
     # Still a <button>: in the tab order without a tabindex.
-    assert '`<td class="col-expand"><button type="button" class="row-expand-btn" `' in \
-        client.get("/static/setup.js").text
+    assert 'h("button", { type: "button", class: "row-expand-btn"' in client.get("/static/setup.js").text
 
 
 def test_the_build_log_is_folded_closed_by_default(client):
@@ -567,7 +550,7 @@ def test_the_build_log_is_folded_closed_by_default(client):
 
 def test_step_02_patch_is_a_badge_edited_in_place_and_validated(client):
     shell = client.get("/static/shell.js").text
-    for text in ('if (PATCH_COLUMNS.indexOf(column) !== -1) return patchCell(column, value, isNew);',
+    for text in ('if (column === "patch") return patchCell(column, value, isNew);',
                  'badge.className = "patch-badge";', 'badge.classList.toggle("is-empty", !value);',
                  'badge.textContent = value || "+ add";',
                  'fetch("/api/build/validate-patch?value=" + encodeURIComponent(typed)',
@@ -592,12 +575,12 @@ def test_step_02_has_order_skip_insert_and_row_moves(client):
     control there. Driven for real in
     Chromium when it was built (PR body)."""
     shell = client.get("/static/shell.js").text
-    # The Order cell, first after the move handle, with its Skip box.
-    assert 'const INPUT_COLUMNS = ["order", "patch", "name",' in shell
+    # The Order cell, first after the move handle: `-` skips the row (no box).
+    assert "inputColumns = (source && source.columns) || [];" in shell
     assert 'const SKIP_MARK = "-";' in shell
     assert 'if (column === "order") return orderCell(value, isNew);' in shell
     assert 'input.dataset.col = "order";' in shell
-    assert 'box.className = "skip-box";' in shell
+    assert "skip-box" not in shell and "skip-toggle" not in shell
     assert 'tr.classList.toggle("row-skipped", skipped);' in shell
     # Insert below a row, and + Add row at the end, through one function.
     assert "insert.addEventListener(\"click\", () => insertInputRow(tr));" in shell
@@ -619,4 +602,3 @@ def test_step_02_has_order_skip_insert_and_row_moves(client):
     # Step 04 says "skipped" for such a row, not "not in this plan".
     setup = client.get("/static/setup.js").text
     assert 'const skipped = String(row.values.order || "").trim() === "-";' in setup
-    assert ">skipped</span>" in setup

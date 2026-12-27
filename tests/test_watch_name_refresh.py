@@ -270,7 +270,7 @@ def test_the_session_carries_one_info_saying_names_are_refreshed():
     for event in events:
         notes = [f for f in event.all_findings if f.rule_id == NAME_REFRESH_RULE_ID]
         assert len(notes) == 1
-        assert notes[0].severity.value == "info"
+        assert notes[0].severity.value == "note"
         assert f"every {DEFAULT_NAME_REFRESH} readings" in notes[0].detail
         assert "next refresh" in notes[0].detail
     # In the baseline, so never news and never cleared.

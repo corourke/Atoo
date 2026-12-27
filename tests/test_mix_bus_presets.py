@@ -88,7 +88,7 @@ def test_verify_says_what_a_mix_bus_preset_writes_and_raises_nothing(library):
     mine = [f for f in result.findings if "Horns" in (f.where or "") or "Vocals" in (f.where or "")]
     assert not [f for f in mine if f.severity in ("error", "warning")], mine
     (summary,) = [f for f in result.findings if f.code == "preset.bus-expanded"]
-    assert summary.severity == "info"
+    assert summary.severity == "note"
     n = len(plan["busses"]["Horns"]["preset_values"]["leaves"])
     assert f"Vocals: 'Mix Bus' ({n})" in summary.message
     assert f"Horns: 'Mix Bus' ({n})" in summary.message

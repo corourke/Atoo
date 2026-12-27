@@ -89,11 +89,9 @@ def test_one_socket_is_mono_a_pair_is_stereo_no_jack_is_factory_stereo():
 
 
 def test_a_fan_out_with_any_pair_is_stereo():
-    # Spelled the older way (`socket`/`sockets`) on purpose: a plan on
-    # disk still says it so, and plan_compat reads it the same.
     bus = {"destinations": [
-        {"type": "dedicated_output", "socket": {"group": "LCL", "sockets": [1]}},
-        {"type": "dedicated_output", "sockets": [{"group": "USB", "sockets": [1, 2]}]}]}
+        {"type": "dedicated_output", "patch": {"group": "LCL", "sockets": [1]}},
+        {"type": "dedicated_output", "patches": [{"group": "USB", "sockets": [1, 2]}]}]}
     assert inferred.bus_width_fallback(bus)[0] is False
 
 
@@ -158,7 +156,7 @@ def _by_code(diags, code):
 
 def test_every_decision_is_an_info_naming_object_field_value_and_basis():
     diags = inferred.inferred_diagnostics(_plan())
-    assert all(d.severity == Severity.INFO for d in diags)
+    assert all(d.severity == Severity.NOTE for d in diags)
     widths = {d.where: d.message for d in _by_code(diags, inferred.CODE_BUS_WIDTH)}
     assert set(widths) == {"busses[Wedge]", "busses[IEM]", "busses[Drums]"}
     assert "width set to mono" in widths["busses[Wedge]"]
@@ -203,7 +201,7 @@ def test_verify_never_refuses_an_unstated_width_or_mode():
     codes = {f.code for f in result.findings}
     assert "bus.unstated-width-for-dedicated-output" not in codes
     assert "value.send-mode-unknown" not in codes
-    assert {f.code for f in result.infos} >= {inferred.CODE_BUS_WIDTH, inferred.CODE_SEND_MODE}
+    assert {f.code for f in result.notes} >= {inferred.CODE_BUS_WIDTH, inferred.CODE_SEND_MODE}
     assert "note(s)" in result.report()
 
 
@@ -325,8 +323,7 @@ def test_a_critic_conventions_finding_with_a_bad_or_missing_quote_is_downgraded(
     [f] = generate.parse_critic_findings(_critic_reply("error", quotes), layers=LAYERS)
     assert f.severity == Severity.INFO
     assert f.code == ca.CODE_UNVERIFIED
-    # An "error" from the critic is a WARNING before the quote check sees it.
-    assert "at warning" in f.message and "downgraded" in f.message
+    assert "not trusted" in f.message
 
 
 def test_the_critic_may_say_info_now():
@@ -384,9 +381,9 @@ def test_build_records_decisions_and_the_checked_conventions_audit(show, monkeyp
     # the plan on disk carries every decided value
     assert plan["busses"]["Wedge"]["mono"] is True
     # verify's notes, mirrored for the Setup UI's dock
-    info_codes = {f["code"] for f in meta["verify_findings"]["info"]}
-    assert {inferred.CODE_BUS_WIDTH, inferred.CODE_SEND_MODE} <= info_codes
-    assert meta["verify_at_generation"]["note_count"] == len(meta["verify_findings"]["info"])
+    note_codes = {f["code"] for f in meta["verify_findings"]["note"]}
+    assert {inferred.CODE_BUS_WIDTH, inferred.CODE_SEND_MODE} <= note_codes
+    assert meta["verify_at_generation"]["note_count"] == len(meta["verify_findings"]["note"])
     # the generator's audit, quote-checked
     assert [f["code"] for f in meta["build_findings"]] == [
         "conventions.conflict", ca.CODE_UNVERIFIED]

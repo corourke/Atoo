@@ -353,7 +353,7 @@ def test_resolve_check_says_which_preset_library_it_used(tmp_path, monkeypatch, 
     main(["resolve", "--conventions", str(tmp_path / "conventions.md"), "--check"])
     err = capsys.readouterr().err
 
-    assert f"INFO preset library: {LIBRARY}" in err
+    assert f"NOTE preset library: {LIBRARY}" in err
 
 
 def test_resolve_check_says_a_default_library_that_is_not_there(tmp_path, monkeypatch, capsys):

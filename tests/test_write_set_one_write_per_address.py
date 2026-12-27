@@ -18,8 +18,8 @@ def test_a_socket_claimed_by_a_bus_and_an_output_is_written_once_and_warned():
     plan = compiled("smallband")
     plan["meta"] = {"console_model": "wing-compact"}
     # The Matrix is patched onto the drum wedge's LCL 3-4 as well.
-    plan["outputs"]["Matrix"]["socket"] = {"group": "LCL", "sockets": [3, 4]}
-    plan["outputs"]["Matrix"]["sockets"] = [{"group": "LCL", "sockets": [3, 4]}]
+    plan["outputs"]["Matrix"]["patch"] = {"group": "LCL", "sockets": [3, 4]}
+    plan["outputs"]["Matrix"]["patches"] = [{"group": "LCL", "sockets": [3, 4]}]
 
     targets, warnings = _build_write_targets(plan, set_fader_levels=True)
 

@@ -19,7 +19,7 @@ from pathlib import Path
 import pytest
 
 from atoo import console_facts as facts
-from atoo import generate, inferred, plan_compat, plan_schema, reply_expand, schema_check
+from atoo import generate, inferred, plan_schema, reply_expand, schema_check
 from atoo.ai_provider import FakeProvider
 from atoo.input_list import parse_input_list
 
@@ -35,7 +35,7 @@ def _plans():
     compiler-era fixtures left `mono` null, which the reply may not."""
     plans = dict(REAL_PLANS)
     plans["touringband.plan"] = json.loads((FIXTURES / "touringband.plan.json").read_text())
-    return {stem: inferred.with_decisions(plan_compat.normalise_plan(plan))
+    return {stem: inferred.with_decisions(plan)
             for stem, plan in plans.items()}
 
 
@@ -642,3 +642,16 @@ def test_the_live_outline_names_a_reply_channel_by_its_input():
     # A partial with only the input so far is named by it.
     item = outline_of(text[:text.index('"name"')])["item"]
     assert item["name"] == "Vox 1"
+
+
+def test_a_number_stated_for_a_later_channel_is_held_for_it():
+    """Bass stated on strip 1 after Kick and Snare were counted: the counted
+    strips step round 1, and the count never runs back to give a later
+    channel a strip already taken (it gave Keys strip 2, Snare's)."""
+    rest = _leave_out("Keys R", "Playback", "A Very Long Vocalist Name", "Snare")
+    plan = _build(_reply({"input": "Kick", "patch": {"group": "LCL"}},
+                         {"input": "Bass", "channel": 1},
+                         {"input": "Keys L", "patch": {"group": "LCL"}},
+                         unassigned_inputs=rest), ROWS)
+    strips = [(c["name"], c["channel"]) for c in plan["channels"]]
+    assert strips == [("Kick", 2), ("Bass", 1), ("Keys L", 3)]

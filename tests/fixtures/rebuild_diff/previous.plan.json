@@ -2448,36 +2448,38 @@
       "error_count": 0,
       "warning_count": 0,
       "note_count": 4,
-      "summary": "OK"
+      "summary": "OK",
+      "info_count": 0
     },
     "critic_findings": null,
     "verify_findings": {
       "errors": [],
       "warnings": [],
-      "info": [
+      "info": [],
+      "note": [
         {
-          "severity": "info",
+          "severity": "note",
           "code": "preset.expanded",
           "message": "12 channel(s) carry a preset's values, written at the processing stage and read back like every other write: ch 1 Kick In (83), ch 2 Snare (83), ch 3 H Tom (83), ch 4 Fl Tom (83), ch 5 OH (83), ch 6 Bass (83), ch 7 E Gtr (83), ch 8 E Gtr (83), ch 9 Keys (83), ch 10 Vocal (80), ch 11 Vocal (80), ch 12 Vocal (80)",
           "where": "plan",
           "source": "verify"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "preset.bus-expanded",
           "message": "3 bus(ses) carry a bus preset's processing, written at the processing stage and read back like every other write: Drums: 'Mix Bus' (55), Vocals: 'Mix Bus' (55), Vox Verb: 'Vox Verb' (55)",
           "where": "plan",
           "source": "verify"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "fx.inserts",
           "message": "1 FX insert(s) are loaded and switched on, each read back: Vox Verb: V-REV on FX5 (saved bypassed, switched on)",
           "where": "plan",
           "source": "verify"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "reconcile.from-instructions",
           "message": "aux 1 'Music' is not on the input list; built because instructions.md says 'Walk-in music (\"Music\") on Aux 1, stereo, source LCL 3-4. Fader at -20dB', on LCL 3-4 as it states",
           "where": "channels[Music]",
@@ -2487,71 +2489,71 @@
     },
     "build_findings": [
       {
-        "severity": "info",
+        "severity": "note",
         "code": "input-list.skipped",
         "message": "1 input-list row(s) skipped ('-' in the 'order' column) and left out of this build: Guest Vox",
         "where": "input.csv",
         "source": "build",
-        "fix": "clear the '-' in a row's order cell (or untick Skip on Build step 02) to build it again"
+        "fix": "clear the '-' in a row's order cell (in Build step 02, or in input.csv) to build it again"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.from-instructions",
         "message": "aux 1 'Music' is not on the input list; built because instructions.md says 'Walk-in music (\"Music\") on Aux 1, stereo, source LCL 3-4. Fader at -20dB'. Patched from LCL 3-4, as stated. Decided where the text is silent: type Line (the text names a playback or line source); phantom off (the text does not ask for phantom power, so it is off); colour Yellow (stated by the reply)",
         "where": "channels[Music]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.channels-numbered",
         "message": "channels numbered in the order the reply listed them: ch 1-13; aux 1",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.colours-applied",
         "message": "colour applied from the reply's category map by each input-list row's category: stated for the channel alone: Kick Red, Snare Red, Rack Tom Red, Floor Tom Red, OH Red, Bass DI Blue, Gtr 1 Pink, Gtr 2 Pink, Keys Cyan, Lead Vox Green, BV Gtr Green, BV Keys Green, Playback Yellow",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sends-expanded",
         "message": "each channel's bus_sends written from the busses' sender lists (21 sends): Vox Wedge <- 1 of 14; Gtr Wedge <- 2 of 14; Keys Wedge <- 2 of 14; Drum IEM <- 5 of 14; Drums <- 5 of 14; Vocals <- 3 of 14; Vox Verb <- 3 of 14",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.expanded",
         "message": "12 channel(s) carry a preset's values, resolved from starter/presets and written at the processing stage: ch 1 Kick In (83), ch 2 Snare (83), ch 3 H Tom (83), ch 4 Fl Tom (83), ch 5 OH (83), ch 6 Bass (83), ch 7 E Gtr (83), ch 8 E Gtr (83), ch 9 Keys (83), ch 10 Vocal (80), ch 11 Vocal (80), ch 12 Vocal (80)",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.bus-expanded",
         "message": "3 bus(ses) carry a bus preset's values, resolved from starter/presets: Drums: 'Mix Bus', Vocals: 'Mix Bus', Vox Verb: 'Vox Verb' (V-REV on FX5)",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "fx.engine-allocated",
         "message": "bus 7 ('Vox Verb')'s pre-insert: V-REV goes into FX5 -- the engine the preset was saved from",
         "where": "busses[Vox Verb]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "fx.insert-switched-on",
         "message": "bus 7 ('Vox Verb')'s pre-insert: the preset 'Vox Verb' was saved with its insert bypassed; it is switched on, because an FX bus with its effect bypassed is silent",
         "where": "busses[Vox Verb]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "fx.parameter-typed-from-value",
         "message": "bus 7 ('Vox Verb')'s pre-insert: 3 of V-REV's parameters (mod, out, trans) are written with the type their saved value has -- the parameter map has no single type for them (it was walked with other models loaded); each is read back",
         "where": "busses[Vox Verb]",

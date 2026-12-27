@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import re
 
-from atoo import plan_compat
 
 
 def _norm(name) -> str:
@@ -81,11 +80,8 @@ def compare_plans(generated: dict, oracle: dict, *, gen_label="generated", ora_l
                          f"only in {ora_label} [{', '.join(sorted(ov - gv)) or '-'}]")
 
     for bus in sorted(set(generated.get("busses") or {}) & set(oracle.get("busses") or {})):
-        # Read through plan_compat: an oracle written
-        # says `socket` where a new plan says `patch`, and that alone is
-        # not a difference.
-        gd = plan_compat.normalise_entry((generated["busses"][bus] or {}).get("destination"))
-        od = plan_compat.normalise_entry((oracle["busses"][bus] or {}).get("destination"))
+        gd = (generated["busses"][bus] or {}).get("destination")
+        od = (oracle["busses"][bus] or {}).get("destination")
         if gd != od:
             lines.append(f"bus {bus} destination: {gd} vs {od}")
 

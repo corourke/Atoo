@@ -28,9 +28,9 @@ FIXTURE = Path(__file__).parent / "fixtures" / "sixpiece_2026-10-01.plan.json"
 # ---- Which findings are build details ----------------------------
 
 @pytest.mark.parametrize("code", sorted(finding_groups.BUILD_DETAIL_CODES))
-def test_a_build_detail_is_an_info_with_one_of_the_codes(code):
-    assert finding_groups.is_build_detail({"severity": "info", "code": code})
-    assert finding_groups.is_build_detail(Diagnostic(Severity.INFO, code, "m"))
+def test_a_build_detail_is_a_note_with_one_of_the_codes(code):
+    assert finding_groups.is_build_detail({"severity": "note", "code": code})
+    assert finding_groups.is_build_detail(Diagnostic(Severity.NOTE, code, "m"))
 
 
 @pytest.mark.parametrize("severity", ["warning", "error"])
@@ -76,7 +76,7 @@ def test_on_a_real_plan_only_the_plumbing_is_a_build_detail():
         "preset.expanded", "reply.category-rule", "reply.channels-numbered",
         "reply.sends-expanded"]
     # Every warning the plan carries stays out of the fold.
-    assert all(f["severity"] == "info" for f in details)
+    assert all(f["severity"] == "note" for f in details)
     assert [f for f in shown if f["severity"] == "warning"]
 
 

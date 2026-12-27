@@ -96,6 +96,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+from atoo import bundle
 from atoo import conventions_audit
 from atoo import conventions_text
 from atoo.diagnostics import Diagnostic, Severity
@@ -929,7 +930,7 @@ def obtain(state: Freshness, conventions_raw: str, conventions_name: str, *, pro
             return None
         made_now = True
         try:
-            state.path.write_text(text, encoding="utf-8")
+            bundle.atomic_write(state.path, text)
             print(f"resolve: wrote {state.path}", file=out, flush=True)
         except OSError as exc:
             findings.append(Diagnostic(

@@ -67,9 +67,9 @@ def _state(**extra):
 
 
 def _split(findings):
-    return ([f for f in findings if f.severity == Severity.INFO],
+    return ([f for f in findings if f.severity == Severity.NOTE],
             [f for f in findings if f.severity == Severity.WARNING],
-            [f for f in findings if f.severity not in (Severity.INFO, Severity.WARNING)])
+            [f for f in findings if f.severity not in (Severity.NOTE, Severity.WARNING)])
 
 
 # ======================================================================
@@ -203,7 +203,7 @@ def test_a_bus_dca_with_the_same_name_resolve_within_their_own_kind():
                     _cond(id="b", channel="BUS Drums", field="muted", value=True),
                     _cond(id="d", channel="DCA Drums", field="fader_db",
                           operator="<", value=0))
-    info = [f for f in findings if f.severity == Severity.INFO]
+    info = [f for f in findings if f.severity == Severity.NOTE]
     assert [f.addresses for f in info] == [("/bus/1/name",), ("/dca/1/name",)]
 
 
@@ -266,7 +266,7 @@ def test_a_channel_literally_named_with_a_kind_word_is_reached_with_ch():
 
 def test_a_finding_cites_the_resolved_position_and_name():
     findings = _run(_state(), _cond(channel="BUS Drums", field="muted", value=False))
-    real = [f for f in findings if f.severity != Severity.INFO]
+    real = [f for f in findings if f.severity != Severity.NOTE]
     assert len(real) == 1
     assert real[0].addresses == ("/bus/1/mute",)
     assert real[0].detail.startswith('BUS 1 "Drums" is muted -- ')
@@ -275,7 +275,7 @@ def test_a_finding_cites_the_resolved_position_and_name():
 
 def test_nothing_but_the_info_when_the_condition_holds():
     findings = _run(_state(), _cond(channel="BUS Drums", field="muted", value=True))
-    assert [f.severity for f in findings] == [Severity.INFO]
+    assert [f.severity for f in findings] == [Severity.NOTE]
 
 
 def test_a_scoped_channel_takes_membership_and_patch():
@@ -283,7 +283,7 @@ def test_a_scoped_channel_takes_membership_and_patch():
     findings = _run(state,
                     _cond(id="d", channel="CH Kick", field="dca", operator="not in", value="Vocals"),
                     _cond(id="p", channel="CH Kick", field="patch", value="LCL 2"))
-    real = [f for f in findings if f.severity != Severity.INFO]
+    real = [f for f in findings if f.severity != Severity.NOTE]
     assert [(f.rule_id, f.addresses) for f in real] == [
         ("WATCH:d", ("/ch/1/tags",)),
         ("WATCH:p", ("/ch/1/in/conn/grp", "/ch/1/in/conn/in"))]
@@ -423,7 +423,7 @@ def test_bare_main_is_read_as_main_1_with_an_info():
     assert canonical_target("main") == "MAIN 1"
     assert target_key("Main") == target_key("MAIN 1")
     findings = _run(_state(), _cond(channel="Main", field="muted", value=False))
-    info = [f for f in findings if f.severity == Severity.INFO]
+    info = [f for f in findings if f.severity == Severity.NOTE]
     assert len(info) == 1
     assert "'Main' read as MAIN 1 (the main L/R) -- write MAIN 1 to make it explicit" \
         in info[0].detail

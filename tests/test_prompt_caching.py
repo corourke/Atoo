@@ -377,7 +377,8 @@ def _stream(usage: dict, text: str = "ok") -> bytes:
     events = [{"type": "message_start", "message": {"id": "m", "usage": usage}},
               {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": text}},
               {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
-               "usage": {"output_tokens": usage.get("output_tokens", 800)}}]
+               "usage": {"output_tokens": usage.get("output_tokens", 800)}},
+              {"type": "message_stop"}]
     return "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
 
 

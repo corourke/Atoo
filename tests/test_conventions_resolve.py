@@ -412,7 +412,7 @@ def test_the_findings_of_the_check_are_kept_in_the_plan(show, monkeypatch, capsy
     # 2026-09-30: sixty blocks before the generator had started).
     err = capsys.readouterr().err
     # An INFO: the line reaches the generator verbatim.
-    assert ("INFO resolved conventions: 1 conventions line(s) cited by no rule, given to "
+    assert ("NOTE resolved conventions: 1 conventions line(s) cited by no rule, given to "
             "the generator verbatim") in err
     assert "citation(s) not found" not in err
     assert "(resolve.line-not-covered)" not in err
@@ -615,3 +615,24 @@ def test_a_resolved_file_records_and_reports_the_atoo_that_made_it(tmp_path, mon
     state = conventions_resolve.freshness(conventions, conventions.read_text())
     assert state.state == "stale"
     assert "it was made by Atoo 0.0.9 (abc1234), and this is" in state.reason
+
+
+def test_a_resolved_file_that_cannot_be_saved_is_used_for_this_build_and_said(
+        show, monkeypatch, capsys):
+    """The resolve ran; only its file could not be written. This build reads
+    what it resolved, and a WARNING says the next one resolves again."""
+    from atoo import bundle
+
+    real = bundle.atomic_write
+
+    def refuse_the_resolved_file(path, data):
+        if Path(path).name == "conventions.resolved.md":
+            raise PermissionError(13, "Permission denied")
+        return real(path, data)
+
+    monkeypatch.setattr(bundle, "atomic_write", refuse_the_resolved_file)
+    _use(monkeypatch, RESOLVED_REPLY, _reply())
+    assert _build(show) == 0
+    assert not (show / "conventions.resolved.md").exists()
+    out = capsys.readouterr()
+    assert "resolve.not-written" in out.err + out.out + json.dumps(_meta(show))

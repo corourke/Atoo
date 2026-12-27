@@ -4792,7 +4792,8 @@
       "error_count": 0,
       "warning_count": 4,
       "note_count": 3,
-      "summary": "OK"
+      "summary": "OK",
+      "info_count": 0
     },
     "critic_findings": [
       {
@@ -4847,7 +4848,7 @@
         "severity": "info",
         "code": "critic.conventions",
         "message": "Drums Comp bus and the Drums bus are declared, but no Tracks, Speech, Strings or Horns DCAs/mute groups are created since there are no members; the 'Speech' DCA and mute group would have the HOST as a member only if it were not on aux. Confirm that the Speech DCA/mute group are intentionally omitted. -- quoting \"Speech: Hosts, MCs, Podium Mics, Presenters, Pastors, etc.\"; \"Speech: All speech channels\"",
-        "where": "conventions \u00a7 DCAs",
+        "where": "conventions § DCAs",
         "category": "DCAs",
         "source": "critic",
         "line": "Speech: Hosts, MCs, Podium Mics, Presenters, Pastors, etc."
@@ -4889,16 +4890,17 @@
           "fix": "confirm it is wanted, or add it to the input list"
         }
       ],
-      "info": [
+      "info": [],
+      "note": [
         {
-          "severity": "info",
+          "severity": "note",
           "code": "strip.colour-alias",
           "message": "'Magenta' is the desk's Pink (11): EG SR, EG SL, AG SR. The desk has no colour called 'Magenta'; Atoo used that name for 11 until the desk was asked, so it still resolves. Say 'Pink' to use the desk's own word",
           "where": "plan",
           "source": "verify"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "inferred.output-index",
           "message": "Matrix index set to 1 -- the plan left it out; decided by Atoo's fallback rule: its name, 'Matrix 1', states slot 1",
           "where": "outputs[Matrix 1]",
@@ -4906,7 +4908,7 @@
           "fix": "if that is the wrong strip, number it in the conventions (\"Main 2\", \"Matrix 3\") and rebuild"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "preset.expanded",
           "message": "23 channel(s) carry a preset's values, written at the processing stage and read back like every other write: ch 1 Kick B91A (76), ch 2 Snare i5 (76), ch 3 Hi Hat (76), ch 4 H.Tom e604 (76), ch 5 M.Tom e604 (76), ch 6 Fl.Tom e604 (76), ch 7 Fl.Tom e604 (76), ch 8 O.Head SM81 (76), ch 9 O.Head SM81 (76), ch 10 Synth (76), ch 11 Bass GTR (76), ch 12 E.GTR Gen (76), ch 13 E.GTR Gen (76), ch 14 A.GTR DI (76), ch 15 Keys (76), ch 16 Vocal Beta58 (73), ch 17 Vocal Beta58 (73), ch 18 Vocal Beta58 (73), ch 19 Vocal Beta58 (73), ch 20 Vocal Beta58 (73), ch 21 Vocal Beta58 (73), ch 22 Vocal Gen (73), aux 2 Speech Handheld (44)",
           "where": "plan",
@@ -4916,245 +4918,245 @@
     },
     "build_findings": [
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.from-instructions",
         "message": "aux 1 'MUSIC' is not on the input list; built because instructions.md says 'Setup a MUSIC playback on Aux 1, source LCL 23-24. Fader off'. Patched from LCL 23-24, as stated. Decided where the text is silent: type Line (the text names a playback or line source); phantom off (the text does not ask for phantom power, so it is off); colour none (the conventions colour no category that fits, so no category colour)",
         "where": "channels[MUSIC]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.from-instructions",
         "message": "aux 2 'HOST' is not on the input list; built because instructions.md says 'Setup HOST mic on Aux 2, Preset \"Speech Handheld\", Source LCL 20'. Patched from LCL 20, as stated. Decided where the text is silent: type Mic (the text says mic); phantom off (the text does not ask for phantom power, so it is off); colour none (the conventions colour no category that fits, so no category colour)",
         "where": "channels[HOST]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.from-instructions",
         "message": "aux 8 'TALKBACK' is not on the input list; built because instructions.md says 'Setup TALKBACK on Aux 8, source LCL 22 if available'. Patched from LCL 22, as stated. Decided where the text is silent: type Mic (a talkback source is a microphone); phantom off (the text does not ask for phantom power, so it is off); colour none (the conventions colour no category that fits, so no category colour)",
         "where": "channels[TALKBACK]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.channels-numbered",
         "message": "channels numbered in the order the reply listed them: ch 1-23; aux 1-2, 8",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sockets-chosen",
         "message": "A: the reply chose the group, code the next free socket in channel order -- Kick AES50-A 1, Snare AES50-A 2, Hi-hat AES50-A 3, Rack tom 1 AES50-A 4, Rack tom 2 AES50-A 5, Floor tom 1 AES50-A 6, Floor tom 2 AES50-A 7, OH L AES50-A 8, OH R AES50-A 9, Sample Pad AES50-A 10, Bass AES50-A 11, EG SR AES50-A 12, EG SL AES50-A 13, AG SR AES50-A 14, Keys AES50-A 15-16, DSR Vox AES50-A 17, DSC Lead Vox AES50-A 18, DSL Vox AES50-A 19, USR Vox AES50-A 20, USL Vox AES50-A 21, USC Vox AES50-A 22, DSC Vox AES50-A 23, Crowd AES50-A 24",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.category-rule",
         "message": "Drums (input-list category 'drums'): 10 channel(s), Kick, Snare, Hi-hat, Rack tom 1, Rack tom 2, Floor tom 1, Floor tom 2, OH L, OH R, Sample Pad. Written by code where the reply left the field out: colour Red (all); HPF 40 Hz (all); DCA Drums (all); mute group Band (all); gain 20 dB (all); trim 0 dB (all); fader fully down (-144 dB) (all); Main only through its busses (all)",
         "where": "category table",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.category-rule",
         "message": "Bass (input-list category 'bass'): 1 channel(s), Bass. Written by code where the reply left the field out: colour Blue (all); HPF 80 Hz (all); DCA Band (all); mute group Band (all); gain 20 dB (all); trim 0 dB (all); fader fully down (-144 dB) (all)",
         "where": "category table",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.category-rule",
         "message": "Guitars (input-list category 'guitars'): 3 channel(s), EG SR, EG SL, AG SR. Written by code where the reply left the field out: colour Magenta (all); HPF 80 Hz (all); DCA Guitars (all); mute group Band (all); gain 20 dB (all); trim 0 dB (all); fader fully down (-144 dB) (all)",
         "where": "category table",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.category-rule",
         "message": "Keyboards (input-list category 'keys'): 1 channel(s), Keys. Written by code where the reply left the field out: colour Cyan (all); HPF 80 Hz (all); DCA Keys (all); mute group Band (all); gain 20 dB (all); trim 0 dB (all); fader fully down (-144 dB) (all)",
         "where": "category table",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.category-rule",
         "message": "Vocals (input-list category 'vocals'): 7 channel(s), DSR Vox, DSC Lead Vox, DSL Vox, USR Vox, USL Vox, USC Vox, DSC Vox. Written by code where the reply left the field out: colour Green (all); HPF 120 Hz (all); DCA Vocals (all); mute group Vocals (all); gain 20 dB (all); trim 0 dB (all); fader fully down (-144 dB) (all); Main only through its busses (all)",
         "where": "category table",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sends-expanded",
         "message": "each channel's bus_sends written from the busses' sender lists (203 sends): MON1 <- 26 of 26 (every channel); MON2 <- 26 of 26 (every channel); MON3 <- 26 of 26 (every channel); MON4 <- 26 of 26 (every channel); MON5 <- 26 of 26 (every channel); MON6 <- 26 of 26 (every channel); Drums <- 10 of 26; Drums Comp <- 10 of 26; Vocals <- 7 of 26; VOX Reverb <- 7 of 26; VOX Delay <- 7 of 26; Snare Verb <- 1 of 26; INST Reverb <- 5 of 26",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.expanded",
         "message": "23 channel(s) carry a preset's values, resolved from /home/user/show/channel_presets and written at the processing stage: ch 1 Kick B91A (76), ch 2 Snare i5 (76), ch 3 Hi Hat (76), ch 4 H.Tom e604 (76), ch 5 M.Tom e604 (76), ch 6 Fl.Tom e604 (76), ch 7 Fl.Tom e604 (76), ch 8 O.Head SM81 (76), ch 9 O.Head SM81 (76), ch 10 Synth (76), ch 11 Bass GTR (76), ch 12 E.GTR Gen (76), ch 13 E.GTR Gen (76), ch 14 A.GTR DI (76), ch 15 Keys (76), ch 16 Vocal Beta58 (73), ch 17 Vocal Beta58 (73), ch 18 Vocal Beta58 (73), ch 19 Vocal Beta58 (73), ch 20 Vocal Beta58 (73), ch 21 Vocal Beta58 (73), ch 22 Vocal Gen (73), aux 2 Speech Handheld (44)",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 1 ('Kick'): the plan's own processing wins at 1 address(es) the preset 'Kick B91A' also sets -- flt/lcf preset 37.94503784 -> plan 40.0",
         "where": "channels[1]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 2 ('Snare'): the plan's own processing wins at 1 address(es) the preset 'Snare i5' also sets -- flt/lcf preset 89.9818573 -> plan 40.0",
         "where": "channels[2]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 3 ('Hi-hat'): the plan's own processing wins at 1 address(es) the preset 'Hi Hat' also sets -- flt/lcf preset 200.0 -> plan 40.0",
         "where": "channels[3]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 4 ('Rack tom 1'): the plan's own processing wins at 1 address(es) the preset 'H.Tom e604' also sets -- flt/lcf preset 129.8763428 -> plan 40.0",
         "where": "channels[4]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 5 ('Rack tom 2'): the plan's own processing wins at 1 address(es) the preset 'M.Tom e604' also sets -- flt/lcf preset 89.9818573 -> plan 40.0",
         "where": "channels[5]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 6 ('Floor tom 1'): the plan's own processing wins at 1 address(es) the preset 'Fl.Tom e604' also sets -- flt/lcf preset 49.87753296 -> plan 40.0",
         "where": "channels[6]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 7 ('Floor tom 2'): the plan's own processing wins at 1 address(es) the preset 'Fl.Tom e604' also sets -- flt/lcf preset 49.87753296 -> plan 40.0",
         "where": "channels[7]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 8 ('OH L'): the plan's own processing wins at 1 address(es) the preset 'O.Head SM81' also sets -- flt/lcf preset 100.2374573 -> plan 40.0",
         "where": "channels[8]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 9 ('OH R'): the plan's own processing wins at 1 address(es) the preset 'O.Head SM81' also sets -- flt/lcf preset 100.2374573 -> plan 40.0",
         "where": "channels[9]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 10 ('Sample Pad'): the plan's own processing wins at 1 address(es) the preset 'Synth' also sets -- flt/lcf preset 20.88237953 -> plan 40.0",
         "where": "channels[10]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 11 ('Bass'): the plan's own processing wins at 1 address(es) the preset 'Bass GTR' also sets -- flt/lcf preset 20.0 -> plan 80.0",
         "where": "channels[11]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 12 ('EG SR'): the plan's own processing wins at 1 address(es) the preset 'E.GTR Gen' also sets -- flt/lcf preset 100.2374573 -> plan 80.0",
         "where": "channels[12]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 13 ('EG SL'): the plan's own processing wins at 1 address(es) the preset 'E.GTR Gen' also sets -- flt/lcf preset 100.2374573 -> plan 80.0",
         "where": "channels[13]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 14 ('AG SR'): the plan's own processing wins at 1 address(es) the preset 'A.GTR DI' also sets -- flt/lcf preset 110.0664597 -> plan 80.0",
         "where": "channels[14]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 15 ('Keys'): the plan's own processing wins at 1 address(es) the preset 'Keys' also sets -- flt/lcf preset 35.05742264 -> plan 80.0",
         "where": "channels[15]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 16 ('DSR Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[16]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 17 ('DSC Lead Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[17]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 18 ('DSL Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[18]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 19 ('USR Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[19]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 20 ('USL Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[20]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 21 ('USC Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Beta58' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[21]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.overridden",
         "message": "ch 22 ('DSC Vox'): the plan's own processing wins at 1 address(es) the preset 'Vocal Gen' also sets -- flt/lcf preset 100.2374573 -> plan 120.0",
         "where": "channels[22]",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "preset.leaf-not-on-strip",
         "message": "aux 2 ('HOST'): 31 of the preset 'Speech Handheld' values are for nodes a aux strip does not have (dynxo, flt, gate, gatesc, peq) and are not carried into the plan",
         "where": "channels[2]",

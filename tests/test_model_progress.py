@@ -340,6 +340,7 @@ def test_claude_reports_thinking_from_the_block_start_and_the_real_spend_at_the_
          "delta": {"type": "text_delta", "text": "x" * 340}},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
          "usage": {"output_tokens": 900}},
+        {"type": "message_stop"},
     )
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: _Response(raw))
@@ -491,6 +492,7 @@ def test_claude_with_thinking_display_omitted_records_no_notes(monkeypatch):
          "delta": {"type": "text_delta", "text": "{}"}},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
          "usage": {"output_tokens": 9}},
+        {"type": "message_stop"},
     )
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: _Response(raw))

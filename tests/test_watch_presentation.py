@@ -57,7 +57,7 @@ def test_a_scoped_name_resolution_is_a_note_with_a_short_form():
     findings = rule.check(_state(0.0))
     [note] = findings
     assert isinstance(note, WatchNote)
-    assert note.severity == Severity.INFO
+    assert note.severity == Severity.NOTE
     assert note.group == "Resolved at Start"
     assert note.summary == "DCA Band → DCA 1"
     # The CLI's sentence is unchanged.
@@ -111,9 +111,9 @@ def test_a_builtin_on_the_same_strip_and_field_folds_under_the_condition():
 def test_a_builtin_citing_more_than_the_condition_keeps_its_own_row():
     [rule] = _rules(_cond())
     condition = [f for f in rule.check(_state(-144.0)) if not isinstance(f, WatchNote)][0]
-    wider = _builtin("X", ("/dca/1/fdr", "/ch/3/fdr"))
+    wider = _builtin("CH003", ("/dca/1/fdr", "/ch/3/fdr"))
     shown = present_findings([condition, wider])
-    assert [f.rule_id for f in shown.alerts] == ["WATCH:band-open", "X"]
+    assert [f.rule_id for f in shown.alerts] == ["WATCH:band-open", "CH003"]
     assert shown.folded == {}
 
 

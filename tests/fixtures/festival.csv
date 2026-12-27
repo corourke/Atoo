@@ -1,4 +1,4 @@
-socket,name,category,type,model,phantom,notes
+patch,name,category,type,model,phantom,notes
 LCL 1,Kick,drums,Mic,,TRUE,
 LCL 2,Snare,drums,Mic,,FALSE,
 ,HiHat,drums,Mic,,FALSE,not patched for this event

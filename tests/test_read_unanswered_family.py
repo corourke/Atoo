@@ -154,7 +154,7 @@ def test_the_summary_says_which_family_it_stopped_asking_for_at_info():
     _read_with(missing, desk, progress)
     summary = progress.summary()
     assert f"{len(plan) + len(missing)} of {len(plan) + len(missing)} addresses" in summary
-    assert ("INFO: stopped asking for /io/in/USB/{n}/vph once 3 of them had "
+    assert ("NOTE: stopped asking for /io/in/USB/{n}/vph once 3 of them had "
             "gone unanswered while the desk kept answering; the other 5 were "
             "not asked. Those values are unknown -- not defaults.") in summary
 

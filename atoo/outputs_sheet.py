@@ -26,6 +26,14 @@ hold -- its R alone, or an object the plan does not have -- is a
 from the plan: this file is where a socket's source is kept, and a build does
 not lay that column on when the show has this file.
 
+Two more rows say what the desk's monitor outputs listen to:
+`Monitor 1,Matrix 4` (the phones) and `Monitor 2,Main 1` (the monitor
+speakers), the source any Main, Matrix, Bus or Aux, or `OFF`. They are the
+plan's `monitors`, which Apply writes to `/cfg/mon/{1,2}/src`. A monitor with
+no row, or a blank source, is left alone: a build leaves it to the plan, and
+a Save takes it out of the plan, so Apply leaves the desk's monitor as it is.
+`Monitor 3`, or a source no monitor can take, is refused naming the cell.
+
 * **Capture** writes it from the desk (`rows_from_plan`).
 * **Build** lays it on the plan the model made: a filled row wins over the
   conventions, `OFF` disconnects, a blank source is left to the conventions
@@ -46,11 +54,10 @@ source past its group's end).
 from __future__ import annotations
 
 import copy
-import csv
-import io
 import re
 
 from atoo import console_facts as facts
+from atoo import sheet_csv
 from atoo.input_list import format_socket, parse_socket_spec
 from atoo.sheets import Refusal, Result
 
@@ -141,6 +148,72 @@ def source_words(group: str, index: int, mono: bool = False) -> str:
     return format_socket(group, index)
 
 
+#: A monitor row: `Monitor 1` (the phones) or `Monitor 2` (the
+#: monitor speakers) as the output, and the Main, Matrix, Bus or Aux it listens
+#: to as the source -- the desk's `/cfg/mon/{1,2}/src`, the plan's `monitors`.
+_MONITOR_RE = re.compile(r"^\s*monitor\s*(?P<n>\d+)\s*$", re.IGNORECASE)
+_MONITOR_SOURCE_RE = re.compile(
+    r"^\s*(?P<kind>bus|main|matrix|mtx|mx|aux)\s*\.?\s*(?P<n>\d+)\s*(?P<side>[LR])?\s*$",
+    re.IGNORECASE)
+_MONITOR_GROUPS = {"bus": "BUS", "main": "MAIN", "matrix": "MTX", "mtx": "MTX", "mx": "MTX",
+                   "aux": "AUX"}
+
+
+def parse_monitor(text) -> "int | None":
+    """`Monitor 1` -> 1, `monitor 3` -> 3 (whether the desk has it is
+    `monitor_row`'s to say); None for anything else."""
+    m = _MONITOR_RE.match(str(text or ""))
+    return int(m.group("n")) if m else None
+
+
+def monitor_label(monitor: int) -> str:
+    return f"Monitor {monitor}"
+
+
+def monitor_row(out_cell: str, src_cell: str
+                ) -> "tuple[int | None, str | None, list[Refusal], list[str]]":
+    """A monitor row read: `(monitor, value, refusals, notes)`, the value the
+    desk's (`MTX.4`, `OFF`), None for a blank source. A monitor the desk does
+    not have, or a source no monitor can take, is a refusal naming the cell; a
+    side (`Main 1 L`) is read as the whole object, said in a note."""
+    monitor = parse_monitor(out_cell)
+    label = monitor_label(monitor) if monitor is not None else out_cell
+    if monitor not in (1, 2):
+        return None, None, [Refusal(
+            OUTPUT_SHEET, label, "output", out_cell,
+            "the desk has two monitor outputs: Monitor 1 (the phones) and Monitor 2 (the "
+            "monitor speakers)")], []
+    raw = str(src_cell or "").strip()
+    if not raw:
+        return monitor, None, [], []
+    if raw.upper() == OFF:
+        return monitor, OFF, [], []
+    m = _MONITOR_SOURCE_RE.match(raw)
+    if not m:
+        return monitor, None, [Refusal(
+            OUTPUT_SHEET, label, "source", raw,
+            f"{raw!r} is not a source a monitor can listen to: write a Main, Matrix, Bus or Aux "
+            "and its number (Matrix 4, Main 1, Bus 12, Aux 3), or OFF")], []
+    value = f"{_MONITOR_GROUPS[m.group('kind').lower()]}.{int(m.group('n'))}"
+    problem = facts.monitor_source_problem(value)
+    if problem:
+        return monitor, None, [Refusal(OUTPUT_SHEET, label, "source", raw, problem)], []
+    notes = []
+    if m.group("side"):
+        notes.append(f"{OUTPUT_SHEET}, {label}: {raw} read as "
+                     f"{facts.monitor_source_words(value)}: a monitor listens to the whole "
+                     f"{facts.MONITOR_SOURCE_GROUPS[value.split('.')[0]]}, both sides")
+    return monitor, value, [], notes
+
+
+def monitor_rows(plan: dict) -> list[dict[str, str]]:
+    """The plan's `monitors` as the sheet's rows: `Monitor 1,Matrix 4`."""
+    return [{"output": monitor_label(int(monitor)),
+             "source": facts.monitor_source_words(value), "notes": ""}
+            for monitor, value in sorted((plan.get("monitors") or {}).items())
+            if monitor in ("1", "2")]
+
+
 def socket_order(group: str, n: int) -> tuple:
     return (OUTPUT_GROUP_ORDER.index(group) if group in OUTPUT_GROUP_ORDER else len(
         OUTPUT_GROUP_ORDER), group, n)
@@ -162,14 +235,14 @@ def _objects(plan: dict) -> dict[tuple[str, int], tuple[str, str, dict]]:
 
 
 def _patches_of(section: str, entry: dict) -> list[dict]:
-    from atoo import plan_compat
+    from atoo import plan_outputs
 
     if section == "outputs":
-        return plan_compat.output_patches(entry)
+        return plan_outputs.output_patches(entry)
     destinations = entry.get("destinations") or (
         [entry["destination"]] if isinstance(entry.get("destination"), dict) else [])
     return [p for d in destinations if isinstance(d, dict) and d.get("type") == "dedicated_output"
-            for p in plan_compat.output_patches(d)]
+            for p in plan_outputs.output_patches(d)]
 
 
 def _patch_sources(group: str, index: int, patches: list[dict]) -> dict:
@@ -200,7 +273,8 @@ def output_sources(plan: dict) -> dict[tuple[str, int], tuple[str, int]]:
 
 def rows_from_plan(plan: dict) -> list[dict[str, str]]:
     """The sheet as the plan has it: one row per output socket it patches,
-    in the desk's output order."""
+    in the desk's output order, then a row for each monitor the plan says
+    what it listens to."""
     found = output_sources(plan)
     mono = {key for key, (_s, _k, entry) in _objects(plan).items() if entry.get("mono") is True}
 
@@ -210,7 +284,7 @@ def rows_from_plan(plan: dict) -> list[dict[str, str]]:
 
     return [{"output": format_output(group, n), "source": words(found[(group, n)]),
              "notes": ""}
-            for group, n in sorted(found, key=lambda key: socket_order(*key))]
+            for group, n in sorted(found, key=lambda key: socket_order(*key))] + monitor_rows(plan)
 
 
 def display(plan: dict) -> dict:
@@ -308,19 +382,16 @@ def summary_line(plan: dict) -> "str | None":
 
 
 def csv_text(rows: list[dict[str, str]]) -> str:
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=COLUMNS, lineterminator="\n")
-    writer.writeheader()
-    for row in rows:
-        writer.writerow({column: row.get(column, "") for column in COLUMNS})
-    return out.getvalue()
+    # The one writer every sheet uses: a would-be formula is
+    # written as text.
+    return sheet_csv.write(COLUMNS, rows)
 
 
 def read_rows(text: str) -> list[dict[str, str]]:
     """The file's rows as `{column: cell}`; an unknown column is kept, and
     ignored."""
-    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-    return [{(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+    reader = sheet_csv.dict_reader(text)
+    return [{sheet_csv.header_name(k): (v or "").strip() for k, v in row.items()}
             for row in reader]
 
 
@@ -449,18 +520,36 @@ def overlay(plan: dict, rows: list[dict], *, complete: bool,
     #: Each socket's row, by what it says: one that feeds it, else OFF, else
     #: blank, as `(line, source)`.
     chosen: dict[tuple[str, int], tuple[int, object]] = {}
+    #: Each monitor row: `{1: (line, "MTX.4")}`, None for a blank source.
+    monitors: dict[int, tuple[int, "str | None"]] = {}
     for n, row in expanded:
         out_cell = (row.get("output") or "").strip()
         src_cell = (row.get("source") or "").strip()
         if not out_cell and not src_cell:
             continue
         label = out_cell or f"line {n}"
+        if parse_monitor(out_cell) is not None:
+            monitor, value, refused, said = monitor_row(out_cell, src_cell)
+            result.refusals.extend(refused)
+            result.notes.extend(said)
+            if refused:
+                continue
+            held = monitors.get(monitor)
+            if held is not None and held[1] is not None and value is not None:
+                result.refusals.append(Refusal(
+                    OUTPUT_SHEET, monitor_label(monitor), "output", out_cell,
+                    f"is listed twice (lines {held[0]} and {n}): a monitor listens to one "
+                    "source"))
+                continue
+            if held is None or value is not None:
+                monitors[monitor] = (n, value)
+            continue
         socket = parse_output(out_cell)
         if socket is None:
             result.refusals.append(Refusal(
                 OUTPUT_SHEET, label, "output", out_cell,
                 "is not an output socket: write a group and a number, such as USB 5 or "
-                "AES50-B 3, or a run of them, such as USB 1-16"))
+                "AES50-B 3, a run of them, such as USB 1-16, or Monitor 1 or 2"))
             continue
         label = format_output(*socket)
         source, problem = parse_source(src_cell)
@@ -516,7 +605,38 @@ def overlay(plan: dict, rows: list[dict], *, complete: bool,
             for src in (before.get(socket), after.get(socket))
             if src is not None and src[0] in _OBJECT_GROUPS})
         _refuse_new_errors(plan, result, console_model)
+    _lay_on_monitors(result, monitors, complete=complete)
     return result
+
+
+def _lay_on_monitors(result: Result, rows: "dict[int, tuple[int, str | None]]", *,
+                     complete: bool) -> None:
+    """The sheet's monitor rows laid onto `result.plan`'s `monitors`, each change said. A row with a source sets that monitor. A blank
+    or missing row leaves the monitor alone: in a build, as the plan has it;
+    in a Save (`complete`), the plan stops saying, so Apply leaves the desk's
+    monitor as it is."""
+    before = dict(result.plan.get("monitors") or {})
+    after = {} if complete else dict(before)
+    for monitor, (_line, value) in rows.items():
+        if value is not None:
+            after[str(monitor)] = value
+    for key in sorted(set(before) | set(after)):
+        was, now = before.get(key), after.get(key)
+        if was == now:
+            continue
+        words = f"{monitor_label(int(key))} ({facts.MONITOR_WORDS.get(int(key), '')})"
+        if now is None:
+            result.changes.append(f"{words}: no row, so Apply leaves it as the desk has it "
+                                  f"(was {facts.monitor_source_words(was)})")
+        elif was is None:
+            result.changes.append(f"{words} listens to {facts.monitor_source_words(now)}")
+        else:
+            result.changes.append(f"{words} listens to {facts.monitor_source_words(now)} "
+                                  f"(was {facts.monitor_source_words(was)})")
+    if after:
+        result.plan["monitors"] = dict(sorted(after.items()))
+    else:
+        result.plan.pop("monitors", None)
 
 
 def changed_sockets(before: dict, after: dict) -> set:
@@ -532,34 +652,74 @@ def follow_plan(text: "str | None", before: dict, after: dict, *,
     socket whose source changed says its new source, or goes when nothing
     feeds the socket now. `complete` (a captured show's sheet, the whole
     list): a socket newly patched gains a row too. Every other row, and its
-    notes, is kept. Returns the new text (None for no file and nothing to
-    add) and what changed, in the sheet's words."""
+    notes, is kept. A monitor row follows the plan's `monitors`
+    the same way, and one the plan sets gains a row. Returns the new text
+    (None for no file and nothing to add) and what changed, in the sheet's
+    words. The rows it does not change keep their exact text (`source_edit.
+    splice_sheet`); a file with a cell `csv` cannot read raises
+    `source_edit.EditError`, naming the line."""
+    from atoo import source_edit
+
     moved = changed_sockets(before, after)
-    if not moved:
+    was_heard, heard = before.get("monitors") or {}, after.get("monitors") or {}
+    if not moved and was_heard == heard:
         return text, []
     now = output_sources(after)
-    rows, said, named = [], [], set()
-    for row in read_rows(text or ""):
+    # Each entry is (the row as read, its splice entry): a kept row names its
+    # record and only the cells that change, so it keeps its exact text.
+    table, said, named = [], [], set()
+    listed: set[str] = set()
+    _header, records, _end = source_edit.read_records(text or "")
+    for line, record in enumerate(records):
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in record.values.items()}
+        monitor = parse_monitor(row.get("output"))
+        if monitor is not None:
+            key = str(monitor)
+            listed.add(key)
+            values = {}
+            if was_heard.get(key) != heard.get(key):
+                if key not in heard:
+                    said.append(f"{monitor_label(monitor)} removed")
+                    continue
+                values = {"output": monitor_label(monitor),
+                          "source": facts.monitor_source_words(heard[key])}
+                said.append(f"{monitor_label(monitor)} from {values['source']}")
+            table.append(({**row, **values}, {"line": line, "values": values}))
+            continue
         socket = parse_output(row.get("output"))
+        values = {}
         if socket in moved:
             named.add(socket)
             if socket not in now:
                 said.append(f"{format_output(*socket)} removed")
                 continue
-            row = {**row, "output": format_output(*socket), "source": source_words(*now[socket])}
+            values = {"output": format_output(*socket), "source": source_words(*now[socket])}
             said.append(f"{format_output(*socket)} from {source_words(*now[socket])}")
-        rows.append(row)
+        table.append(({**row, **values}, {"line": line, "values": values}))
     if complete:
         for socket in sorted(moved - named, key=lambda key: socket_order(*key)):
             if socket in now:
-                rows.append({"output": format_output(*socket),
-                             "source": source_words(*now[socket]), "notes": ""})
+                row = {"output": format_output(*socket),
+                       "source": source_words(*now[socket]), "notes": ""}
+                table.append((row, {"line": None, "values": row}))
                 said.append(f"{format_output(*socket)} from {source_words(*now[socket])}")
-        rows.sort(key=lambda row: socket_order(*(parse_output(row.get("output"))
-                                                  or ("~", 0))))
-    if text is None and not rows:
+        table.sort(key=lambda entry: socket_order(*(parse_output(entry[0].get("output"))
+                                                     or ("~", 0))))
+    # A monitor the plan sets that the sheet has no row for gains one: the
+    # sheet is the only place it is kept, and a Save lays the sheet on whole. A show with no sheet is not given one for it.
+    for row in monitor_rows(after) if text is not None else []:
+        key = str(parse_monitor(row["output"]))
+        if key not in listed:
+            table.append((row, {"line": None, "values": row}))
+            said.append(f"{row['output']} from {row['source']}")
+    if text is None and not table:
         return None, []
-    return csv_text(rows), said
+    if not said:
+        return text, []
+    # Spliced, not rewritten: every row this does not change,
+    # the BOM, the line ending and a column of the engineer's own stay.
+    return source_edit.splice_sheet(text, [entry for _row, entry in table], COLUMNS,
+                                    name="outputs.csv"), said
 
 
 def _pair(group: str, index: int, sockets: dict) -> tuple[list[dict], list]:

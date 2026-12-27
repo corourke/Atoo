@@ -490,3 +490,57 @@ def test_a_misspelled_section_is_still_reported(tmp_path, monkeypatch, capsys):
     assert config.load_default_conventions() is None
     err = capsys.readouterr().err
     assert "[convention]" in err and "[conventions]" in err
+
+
+# ---- the audit's Lows a user can hit ------------------------
+
+from atoo import config  # noqa: E402
+
+def test_replacing_a_default_keeps_the_comment_beside_it(tmp_path, monkeypatch):
+    """A `# note` the engineer wrote after the value stays after the new one,
+    even when the old path holds a `#` itself."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".atoo.config").write_text(
+        '[conventions]\ndefault = "~/a#1.md"   # house rules, 2026\n', encoding="utf-8")
+    result = config.set_default_conventions(tmp_path / "b.md", replace=True)
+    assert result["status"] == "replaced"
+    assert (tmp_path / ".atoo.config").read_text(encoding="utf-8") == (
+        '[conventions]\ndefault = "~/b.md"   # house rules, 2026\n')
+
+
+def test_a_symlinked_config_is_edited_where_it_lives(tmp_path, monkeypatch):
+    """A config kept in a dotfiles folder and linked into the home folder:
+    the link stays a link, and the real file gets the change."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    real = tmp_path / "dotfiles" / "atoo.config"
+    real.parent.mkdir()
+    real.write_text('[conventions]\ndefault = "~/a.md"\n', encoding="utf-8")
+    (tmp_path / ".atoo.config").symlink_to(real)
+    result = config.set_default_conventions(tmp_path / "b.md", replace=True)
+    assert result["config_path"] == str(tmp_path / ".atoo.config")
+    assert (tmp_path / ".atoo.config").is_symlink()
+    assert real.read_text(encoding="utf-8") == '[conventions]\ndefault = "~/b.md"\n'
+
+
+@pytest.mark.parametrize("port", [0, 70000])
+def test_a_port_no_socket_can_use_is_ignored_from_the_config(tmp_path, monkeypatch, capsys,
+                                                             port):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    (tmp_path / ".atoo.config").write_text(f"[console]\nport = {port}\n", encoding="utf-8")
+    assert config.load_console_defaults()["port"] is None
+    assert "port should be a number from 1 to 65535" in capsys.readouterr().err
+
+
+def test_a_port_no_socket_can_use_is_refused_from_the_flag_and_ignored_from_the_env(
+        tmp_path, monkeypatch, capsys):
+    """It was an OverflowError traceback from the socket."""
+    from atoo import cli
+
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        cli.main(["ping", "--console", "192.0.2.1", "--port", "70000"])
+    assert stop.value.code == 2
+    assert "'70000' is not a port number from 1 to 65535" in capsys.readouterr().err
+    monkeypatch.setenv("ATOO_CONSOLE_PORT", "99999")
+    assert cli.resolve_console_defaults()["port"] == 2223
+    assert "ATOO_CONSOLE_PORT='99999' is not a port number" in capsys.readouterr().err

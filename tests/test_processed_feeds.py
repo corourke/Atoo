@@ -214,3 +214,11 @@ def test_a_feed_of_the_main_by_its_own_name_is_built(tmp_path, monkeypatch):
     assert feeds == [(("USB", 18), "USR"), (("USB", 19), "USR")]
     assert not [f for f in plan["meta"]["build_findings"]
                 if f["code"] == "processed-feed.no-such-strip"]
+
+
+def test_a_destination_that_is_not_an_output_socket_is_said_and_not_built():
+    plan = _plan()
+    written, findings = _expand(plan, _feed(to="the recorder"))
+    assert written == 0 and "user_sources" not in plan
+    [warning] = findings
+    assert warning.code == "processed-feed.not-a-socket"

@@ -186,7 +186,7 @@ def test_dropping_a_main_frees_it_and_says_what_still_feeds_from_it():
 
 def test_a_new_output_may_take_the_socket_and_matrix_a_dropped_one_held():
     new = {"kind": "matrix", "fed_by": {"type": "main", "index": 1},
-           "socket": {"group": "LCL", "sockets": [7, 8], "stated": True}}
+           "patch": {"group": "LCL", "sockets": [7, 8], "stated": True}}
     amendment, merge, targets = _targets(
         _plan("wing-compact"), _drop("outputs", "Matrix 1", add={"outputs": {"Delays": new}}),
         "wing-compact")

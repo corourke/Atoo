@@ -45,7 +45,7 @@ def test_every_effect_send_model_is_one_the_desk_offers():
 
 def test_the_rule_row_is_an_info():
     rule = next(r for r in DEFAULT_RULES if r.id == "R014")
-    assert (rule.severity, rule.title) == (Severity.INFO, "Signal Split Through An Effect Send")
+    assert (rule.severity, rule.title) == (Severity.NOTE, "Signal Split Through An Effect Send")
 
 
 # -- a reverb bus beside the dry signal -----------------------------------------
@@ -55,7 +55,7 @@ def test_a_reverb_bus_is_read_as_an_effect_send_with_no_plan():
     state = _verb_desk()
     assert _split(state) == []
     [note] = _split(state, "R014")
-    assert note.severity is Severity.INFO
+    assert note.severity is Severity.NOTE
     assert note.message.startswith(
         'CH 1 "Kick" reaches MAIN 1 through BUS 11 "Reverb" as well as by another route. '
         'Read as an effect send: BUS 11 "Reverb" runs VSS3 in FX4 (a reverb)')

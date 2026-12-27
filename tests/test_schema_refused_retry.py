@@ -47,7 +47,7 @@ def test_a_refused_schema_is_asked_again_without_it(monkeypatch, capsys):
     assert len(sent) == 2
     assert "format" in sent[0]["output_config"]
     assert "format" not in (sent[1].get("output_config") or {})
-    assert "INFO the API refused the reply schema" in capsys.readouterr().err
+    assert "NOTE the API refused the reply schema" in capsys.readouterr().err
 
 
 def test_any_other_400_still_fails(monkeypatch):

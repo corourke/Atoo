@@ -171,7 +171,7 @@ from atoo.verify_plan import resolve_console_model
 # against a real saved show). A fader sitting here is "off" regardless of
 # mute state -- the one numeric constant every rule and the signal graph
 # share, so a change to this doesn't need hunting through both.
-FADER_FLOOR_DB = -144.0
+FADER_FLOOR_DB = console_facts.MINUS_INF_DB
 
 # A send left "on" but pulled to within 44dB of the floor without actually
 # being at the floor reads as forgotten, not a deliberate near-silent mix
@@ -350,6 +350,12 @@ class ConsoleState:
     # show says, which makes an object active (`is_active`) whatever the desk
     # reads of it.
     sheet_strips: frozenset | None = None
+    # Why the desk could not be read, when it could not -- the
+    # client judged it gone (`WingConsole.gone`) or the network refused the
+    # requests. None for a reading that reached it. A reading with this set
+    # is not evidence of anything on the desk: Watch reports the desk, not
+    # the empty table (`watch.desk_unreachable_finding`).
+    unreachable: str | None = None
 
     def get(self, address: str, default=None):
         return self.values.get(address, default)
@@ -448,6 +454,13 @@ class ConsoleState:
         """The source's own width (`/io/in/{grp}/{n}/mode`: `M`, `ST` or
         `M/S`), or None if it was never read."""
         return self.text(f"/io/in/{group}/{socket}/mode")
+
+
+def _strip_base(entry: dict) -> str:
+    """`/ch/7` for a plan channel. A channel that names no bank is a
+    channel strip, as Apply reads it: a hand-edited plan.json without
+    `bank` is said by verify's schema line, not a traceback here."""
+    return f"/{entry.get('bank') or 'ch'}/{entry['channel']}"
 
 
 # --------------------------------------------------------------------------
@@ -1661,7 +1674,7 @@ def _rule_route_unchecked(state: ConsoleState) -> list[Finding]:
     findings = []
     for _base, label, address in subjects:
         findings.append(Diagnostic.audit(
-            "R007", Severity.INFO, "routing", "Output Route Not Checked",
+            "R007", Severity.NOTE, "routing", "Output Route Not Checked",
             f"{label} reaches none of the output sockets read ({read}), but the outputs of "
             f"{where} were not read, so whether it reaches an output there could not be "
             f"checked.",
@@ -2350,7 +2363,7 @@ def _rule_signal_split_asked_for(state: ConsoleState,
             name, role = roles[bus]
             title, reading = _ROLE_SPLIT[role]
             findings.append(Diagnostic.audit(
-                "R013", Severity.INFO, "routing", title,
+                "R013", Severity.NOTE, "routing", title,
                 f'"busses.csv, Bus {bus} "{name}", role: {role}." {reach} by more than one '
                 f"route, one of them through {_node_text(state, f'bus:{bus}')}, read as "
                 f"{reading}; R012 is quiet about it.",
@@ -2358,7 +2371,7 @@ def _rule_signal_split_asked_for(state: ConsoleState,
             ))
             continue
         findings.append(Diagnostic.audit(
-            "R013", Severity.INFO, "routing", "Signal Split Asked For",
+            "R013", Severity.NOTE, "routing", "Signal Split Asked For",
             f"{reach} by more than one route, and the plan includes every one of those routes, so "
             f"it is read as asked for (parallel processing) and R012 is quiet about it.",
             addresses,
@@ -2395,7 +2408,7 @@ def _rule_signal_split_effect_send(state: ConsoleState,
             + [console_facts.FX_MODEL.replace("{n}", str(slot))
                for slot, _model in effect_send_inserts(state, node)]))
         findings.append(Diagnostic.audit(
-            "R014", Severity.INFO, "routing", "Signal Split Through An Effect Send",
+            "R014", Severity.NOTE, "routing", "Signal Split Through An Effect Send",
             f"{strips} reach{'es' if len(splits) == 1 else ''} {_node_text(state, destination)} "
             f"through {_node_text(state, node)} as well as by another route. Read as an effect "
             f"send: {_node_text(state, node)} runs {_effect_models(state, node)}, so it carries "
@@ -3189,7 +3202,7 @@ def _rule_fx_not_inserted(state: ConsoleState) -> list[Finding]:
         if model is None or model == console_facts.FX_EMPTY or slot in named:
             continue
         findings.append(Diagnostic.audit(
-            "E002", Severity.INFO, "effects", "FX Loaded But Not Inserted",
+            "E002", Severity.NOTE, "effects", "FX Loaded But Not Inserted",
             f"{_fx_text(state, slot)} has an effect loaded, but no channel, aux, "
             f"bus, Main or Matrix inserts it, so nothing is heard through it.",
             (console_facts.FX_MODEL.replace("{n}", str(slot)),),
@@ -3287,7 +3300,7 @@ def _rule_talkback_strip_exempt(state: ConsoleState) -> list[Finding]:
     if base is None or not is_active(state, base):
         return []
     return [Diagnostic.audit(
-        "T002", Severity.INFO, "communications", "Talkback Strip Left Out Of Mix Checks",
+        "T002", Severity.NOTE, "communications", "Talkback Strip Left Out Of Mix Checks",
         f"{strip_label(state, base)} is the strip talkback is assigned to "
         f"({state.text(console_facts.TALK_ASSIGN)}), so it is treated as the talk mic: "
         f"'fader at floor' (L002), 'sends nowhere' (R008), 'nothing "
@@ -3602,7 +3615,7 @@ DEFAULT_RULES: list[AuditRule] = [
     # R002/R005/R006 stand down when an AES50 port in use
     # was not read, and this says what they could not check. A hazard
     # rule, as theirs are: it is about the reading, not about the plan.
-    AuditRule("R007", Severity.INFO, "routing", "Output Route Not Checked",
+    AuditRule("R007", Severity.NOTE, "routing", "Output Route Not Checked",
               "A bus, Main or Matrix reaches none of the output sockets read, and an AES50 "
               "port in use was not read, so the route could not be checked.",
               _rule_route_unchecked, scope=RuleScope.HAZARD),
@@ -3640,15 +3653,15 @@ DEFAULT_RULES: list[AuditRule] = [
               "A strip in use reaches one Main or Matrix by two or more routes, every one on "
               "and above the floor, unless the plan includes every one of those routes.",
               _rule_signal_split, scope=RuleScope.HAZARD, judges=("split-path",)),
-    AuditRule("R013", Severity.INFO, "routing", "Signal Split Asked For",
-              "A split R012 would report, said at INFO instead because the plan includes every one "
+    AuditRule("R013", Severity.NOTE, "routing", "Signal Split Asked For",
+              "A split R012 would report, said as a NOTE instead because the plan includes every one "
               "of its routes.",
               _rule_signal_split_asked_for, scope=RuleScope.HAZARD, judges=("split-path",)),
     # With no plan, a reverb or delay bus beside the dry
     # signal is the split every desk has. Read from the desk itself (an FX
     # model inserted on the bus), and said at INFO.
-    AuditRule("R014", Severity.INFO, "routing", "Signal Split Through An Effect Send",
-              "A split R012 would report, said at INFO instead because every route but one passes "
+    AuditRule("R014", Severity.NOTE, "routing", "Signal Split Through An Effect Send",
+              "A split R012 would report, said as a NOTE instead because every route but one passes "
               "through a bus with a reverb, delay or modulation effect inserted on it: an "
               "effect send.",
               _rule_signal_split_effect_send, scope=RuleScope.HAZARD, judges=("split-path",)),
@@ -3720,7 +3733,7 @@ DEFAULT_RULES: list[AuditRule] = [
     AuditRule("E001", Severity.WARNING, "effects", "Insert On An Empty FX Slot",
               "A strip's insert is switched on but names an FX slot with no effect loaded.",
               _rule_insert_on_empty_slot, scope=RuleScope.HAZARD),
-    AuditRule("E002", Severity.INFO, "effects", "FX Loaded But Not Inserted",
+    AuditRule("E002", Severity.NOTE, "effects", "FX Loaded But Not Inserted",
               "An FX slot has an effect loaded that no strip's insert names.",
               _rule_fx_not_inserted, scope=RuleScope.HAZARD),
     # Bypassing an effect is a mixing decision; about a strip the show
@@ -3736,7 +3749,7 @@ DEFAULT_RULES: list[AuditRule] = [
               _rule_talkback_goes_nowhere, scope=RuleScope.HAZARD),
     # Not a fault: the one line saying L002 and the others skipped the
     # talk mic's strip, so the exemption is never silent.
-    AuditRule("T002", Severity.INFO, "communications", "Talkback Strip Left Out Of Mix Checks",
+    AuditRule("T002", Severity.NOTE, "communications", "Talkback Strip Left Out Of Mix Checks",
               "The strip talkback is assigned to is in use; L002, R008, C006 and C007 skip it.",
               _rule_talkback_strip_exempt, scope=RuleScope.HAZARD),
     # Something active is being silenced and nobody meant it. The
@@ -3917,7 +3930,7 @@ def plan_scope(state: ConsoleState, plan: dict) -> PlanScope:
     for entry in plan.get("channels", []) or []:
         if not isinstance(entry, dict) or "bank" not in entry or "channel" not in entry:
             continue
-        base = f"/{entry['bank']}/{entry['channel']}"
+        base = _strip_base(entry)
         objects.add(base)
 
         # Each block below mirrors one CV* check in
@@ -4092,7 +4105,7 @@ class ScopedAudit:
             why = ", ".join(f"{n} {reason}" for reason, n in sorted(reasons.items()))
             parts.append(f"{sum(reasons.values())} {rule_id} ({why})")
         return Diagnostic.audit(
-            SCOPE_SUMMARY_RULE_ID, Severity.INFO, "scope", "Findings Withheld From This Report",
+            SCOPE_SUMMARY_RULE_ID, Severity.NOTE, "scope", "Findings Withheld From This Report",
             f"{len(self.withheld)} finding(s) are not listed above because a plan was supplied: "
             + "; ".join(parts)
             + ". Re-run the same audit with no plan to see every finding the rules produced.",
@@ -4407,7 +4420,7 @@ def _compare_processing_leaves(state: ConsoleState, leaves: list, base: str, eq_
 
     def finding(message: str, addresses: list[str]) -> None:
         findings.append(Diagnostic.audit(
-            "CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+            "CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
             f"{label}: {message}{cite}", tuple(addresses)))
 
     for name, switch, leaf, unit in _FILTERS:
@@ -4514,9 +4527,17 @@ def _resolve_single_index_by_name(
     matches = [
         n for n in indices
         if (live_name := state.name(base_fmt.format(n))) is not None
-        and live_name.strip().lower() == name.strip().lower()
+        and _desk_key(live_name) == _desk_key(name)
     ]
     return matches[0] if len(matches) == 1 else None
+
+
+def _desk_key(name: str) -> str:
+    """A name as one compares names on the desk: as the desk spells it
+    (`desk_text.for_desk`), case-insensitively."""
+    from atoo.desk_text import for_desk
+
+    return for_desk(name.strip()).lower()
 
 
 # The two tag-encoded group memberships a strip can carry, each as
@@ -4661,13 +4682,13 @@ def _diff_group_faders(state: ConsoleState, plan: dict) -> list[Finding]:
             state, plan, "busses", "/bus/{}", "bus"):
         if kind == "mute":
             findings.append(Diagnostic.audit(
-                "CV010", Severity.WARNING, "conventions", "Bus Mute Contradicts Plan",
+                "CV010", Severity.INFO, "conventions", "Bus Mute Contradicts Plan",
                 f"{label}: plan says muted={planned!r}, live console reads muted={live!r}." + cite,
                 (f"{base}/mute",),
             ))
         else:
             findings.append(Diagnostic.audit(
-                "CV011", Severity.WARNING, "conventions", "Bus Fader Level Contradicts Plan",
+                "CV011", Severity.INFO, "conventions", "Bus Fader Level Contradicts Plan",
                 f"{label}: plan says {planned:g}dB, live console reads {live:g}dB "
                 f"(tolerance {FADER_TOLERANCE_DB:g}dB)." + cite,
                 (f"{base}/fdr",),
@@ -4676,13 +4697,13 @@ def _diff_group_faders(state: ConsoleState, plan: dict) -> list[Finding]:
             state, plan, "dcas", "/dca/{}", "DCA"):
         if kind == "mute":
             findings.append(Diagnostic.audit(
-                "CV012", Severity.WARNING, "conventions", "DCA Mute Contradicts Plan",
+                "CV012", Severity.INFO, "conventions", "DCA Mute Contradicts Plan",
                 f"{label}: plan says muted={planned!r}, live console reads muted={live!r}." + cite,
                 (f"{base}/mute",),
             ))
         else:
             findings.append(Diagnostic.audit(
-                "CV013", Severity.WARNING, "conventions", "DCA Fader Level Contradicts Plan",
+                "CV013", Severity.INFO, "conventions", "DCA Fader Level Contradicts Plan",
                 f"{label}: plan says {planned:g}dB, live console reads {live:g}dB "
                 f"(tolerance {FADER_TOLERANCE_DB:g}dB)." + cite,
                 (f"{base}/fdr",),
@@ -4783,7 +4804,7 @@ def fx_insert_findings(state: ConsoleState, plan: dict) -> list[Finding]:
             if named is None:
                 continue
             findings.append(Diagnostic.audit(
-                "CV015", Severity.WARNING, "conventions", "Effect Insert Contradicts Plan",
+                "CV015", Severity.INFO, "conventions", "Effect Insert Contradicts Plan",
                 f"{strip_label(state, base)}: the plan takes its {word} off; it names "
                 f"{live_ins}.",
                 (f"{base}/{point}/ins",),
@@ -4802,7 +4823,7 @@ def fx_insert_findings(state: ConsoleState, plan: dict) -> list[Finding]:
         if not problems:
             continue
         findings.append(Diagnostic.audit(
-            "CV015", Severity.WARNING, "conventions", "Effect Insert Contradicts Plan",
+            "CV015", Severity.INFO, "conventions", "Effect Insert Contradicts Plan",
             f"{strip_label(state, base)}: the plan loads {model} into FX{engine} and inserts it "
             f"on this strip, switched on; " + "; ".join(problems) + ".",
             (f"{base}/{point}/on", f"{base}/{point}/ins",
@@ -4968,7 +4989,7 @@ def _route_drift(state: ConsoleState, plan: dict) -> list[tuple[str, list, Findi
             continue
         if not isinstance(entry.get("channel"), int):
             continue
-        base = f"/{entry['bank']}/{entry['channel']}"
+        base = _strip_base(entry)
         routes = planned_routes(plan, entry)
         if not routes:
             continue
@@ -4999,7 +5020,7 @@ def _route_drift(state: ConsoleState, plan: dict) -> list[tuple[str, list, Findi
                 if elsewhere else " Its signal reaches nothing the plan routes it to.")
         addresses = tuple(f"{_send_address(base, kind, idx)}/on" for kind, _name, idx in routes)
         findings.append((base, routes, Diagnostic.audit(
-            "CV016", Severity.WARNING, "conventions", "Planned Routes All Off",
+            "CV016", Severity.INFO, "conventions", "Planned Routes All Off",
             f"{strip_label(state, base)}: the plan {' and '.join(what)}; {verdict}." + tail,
             addresses,
         )))
@@ -5038,7 +5059,7 @@ def planned_unmuted(state: ConsoleState, plan: dict) -> list[tuple[str, str]]:
             continue
         if not isinstance(entry.get("channel"), int) or not unmuted(entry):
             continue
-        base = f"/{entry['bank']}/{entry['channel']}"
+        base = _strip_base(entry)
         if base == talk or console_facts.is_talkback_name(
                 entry.get("name"), (entry.get("source") or {}).get("input")):
             continue
@@ -5119,7 +5140,7 @@ def mute_drift_findings(state: ConsoleState, plan: dict) -> list[Finding]:
                 shown = ""
             label = f'{position_label(base)} "{shown}"' if shown else position_label(base)
         findings.append(Diagnostic.audit(
-            "CV017", Severity.WARNING, "conventions", "Muted Against Plan",
+            "CV017", Severity.INFO, "conventions", "Muted Against Plan",
             f"{label} is muted on the desk; the plan leaves it unmuted.",
             (f"{base}/mute",),
         ))
@@ -5160,7 +5181,7 @@ def phantom_judgements(state: ConsoleState, plan: dict) -> list[tuple[str, str, 
         if (not isinstance(entry.get("channel"), int) or not isinstance(source, dict)
                 or not isinstance(source.get("phantom"), bool)):
             continue
-        base = f"/{entry['bank']}/{entry['channel']}"
+        base = _strip_base(entry)
         live = state.patch(base)
         if live is None or live[0] not in console_facts.PHANTOM_CAPABLE_GROUPS:
             continue
@@ -5191,7 +5212,7 @@ def phantom_drift_findings(state: ConsoleState, plan: dict) -> list[Finding]:
             message = (f"{strip_label(state, base)}: the plan has no 48V at {where}; the desk has it "
                        "on, which can damage a source that does not want it.")
         findings.append(Diagnostic.audit(
-            "CV019", Severity.WARNING, "conventions", "Phantom Contradicts Plan",
+            "CV019", Severity.INFO, "conventions", "Phantom Contradicts Plan",
             message, (f"/io/in/{group}/{socket}/vph",),
         ))
     return findings
@@ -5242,7 +5263,7 @@ def bus_width_findings(state: ConsoleState, plan: dict) -> list[Finding]:
             message = (f"{label}: the plan has this bus stereo; the desk has it mono, so its left "
                        "and right outputs carry the same signal and the panning is lost.")
         findings.append(Diagnostic.audit(
-            "CV020", Severity.WARNING, "conventions", "Bus Width Contradicts Plan",
+            "CV020", Severity.INFO, "conventions", "Bus Width Contradicts Plan",
             message, (f"{base}/busmono",),
         ))
     return findings
@@ -5377,7 +5398,7 @@ def talkback_monitors_note_findings(state: ConsoleState, plan: dict) -> list[Fin
         for name, index, _reached in judged)
     reached = sum(1 for *_rest, ok in judged if ok)
     return [Diagnostic.audit(
-        "CV022", Severity.INFO, "conventions", "Monitor Mixes Talkback Was Checked Against",
+        "CV022", Severity.NOTE, "conventions", "Monitor Mixes Talkback Was Checked Against",
         f"Talkback reaches {reached} of the {len(judged)} monitor mixes the plan builds: {names}. "
         f"A bus is taken for a monitor mix when the plan feeds it to an output socket and to no "
         f"Main, and does not send into it post-fader only; a mix the plan builds another way is "
@@ -5402,7 +5423,7 @@ def _plan_strips(plan: dict):
     for entry in plan.get("channels") or []:
         if (isinstance(entry, dict) and entry.get("bank") in ("ch", "aux")
                 and isinstance(entry.get("channel"), int)):
-            yield entry, f"/{entry['bank']}/{entry['channel']}"
+            yield entry, _strip_base(entry)
 
 
 def bus_send_drift_findings(state: ConsoleState, plan: dict) -> list[Finding]:
@@ -5544,7 +5565,7 @@ def planned_routed_strips(plan: dict) -> frozenset:
     for entry in plan.get("channels") or []:
         if (isinstance(entry, dict) and entry.get("bank") in ("ch", "aux")
                 and isinstance(entry.get("channel"), int) and planned_routes(plan, entry)):
-            out.add(f"/{entry['bank']}/{entry['channel']}")
+            out.add(_strip_base(entry))
     return frozenset(out)
 
 
@@ -5648,7 +5669,7 @@ def route_drift_rule(plan: dict) -> AuditRule | None:
                if isinstance(e, dict)):
         return None
     return AuditRule(
-        ROUTE_DRIFT_RULE_ID, Severity.WARNING, "conventions", ROUTE_DRIFT_TITLE,
+        ROUTE_DRIFT_RULE_ID, Severity.INFO, "conventions", ROUTE_DRIFT_TITLE,
         "A channel the plan routes somewhere has every planned send and Main route off or "
         "at the floor on the desk.",
         lambda state: route_drift_findings(state, plan), scope=RuleScope.CONVENTION)
@@ -5657,7 +5678,7 @@ def route_drift_rule(plan: dict) -> AuditRule | None:
 def mute_drift_rule(plan: dict) -> AuditRule:
     """CV017 as a rule Watch can run, bound to `plan`."""
     return AuditRule(
-        MUTE_DRIFT_RULE_ID, Severity.WARNING, "conventions", MUTE_DRIFT_TITLE,
+        MUTE_DRIFT_RULE_ID, Severity.INFO, "conventions", MUTE_DRIFT_TITLE,
         "A channel, bus, DCA, Main or Matrix the plan leaves unmuted is muted on the desk.",
         lambda state: mute_drift_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5669,7 +5690,7 @@ def phantom_drift_rule(plan: dict) -> AuditRule | None:
                for e in plan.get("channels") or []):
         return None
     return AuditRule(
-        PHANTOM_RULE_ID, Severity.WARNING, "conventions", PHANTOM_TITLE,
+        PHANTOM_RULE_ID, Severity.INFO, "conventions", PHANTOM_TITLE,
         "48V on a socket is not what the plan states for the channel patched to it.",
         lambda state: phantom_drift_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5697,7 +5718,7 @@ def bus_width_rule(plan: dict) -> AuditRule | None:
     if not bus_width_judgements(plan):
         return None
     return AuditRule(
-        BUS_WIDTH_RULE_ID, Severity.WARNING, "conventions", BUS_WIDTH_TITLE,
+        BUS_WIDTH_RULE_ID, Severity.INFO, "conventions", BUS_WIDTH_TITLE,
         "A bus is mono or stereo on the desk where the plan states the other.",
         lambda state: bus_width_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5720,7 +5741,7 @@ def talkback_monitors_note_rule(plan: dict) -> AuditRule | None:
     if not planned_monitor_busses(plan):
         return None
     return AuditRule(
-        TALKBACK_MONITORS_NOTE_RULE_ID, Severity.INFO, "conventions",
+        TALKBACK_MONITORS_NOTE_RULE_ID, Severity.NOTE, "conventions",
         TALKBACK_MONITORS_NOTE_TITLE,
         "Which busses talkback was checked against, taken from the plan.",
         lambda state: talkback_monitors_note_findings(state, plan), scope=RuleScope.CONVENTION)
@@ -5732,7 +5753,7 @@ def bus_send_drift_rule(plan: dict) -> AuditRule | None:
     if not any(isinstance(e, dict) and e.get("bus_sends") for e in plan.get("channels") or []):
         return None
     return AuditRule(
-        "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+        "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
         "A send the plan states is off on the desk, or in the other pre/post mode.",
         lambda state: bus_send_drift_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5743,7 +5764,7 @@ def main_route_drift_rule(plan: dict) -> AuditRule | None:
     if not any(True for _ in _plan_strips(plan)):
         return None
     return AuditRule(
-        "CV007", Severity.WARNING, "conventions", "Main Route Contradicts Plan",
+        "CV007", Severity.INFO, "conventions", "Main Route Contradicts Plan",
         "A channel's direct Main route the plan lists is off, or one it does not list is on.",
         lambda state: main_route_drift_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5765,7 +5786,7 @@ def fx_insert_rule(plan: dict) -> AuditRule | None:
     if not planned_fx_inserts(plan):
         return None
     return AuditRule(
-        FX_INSERT_RULE_ID, Severity.WARNING, "conventions", FX_INSERT_TITLE,
+        FX_INSERT_RULE_ID, Severity.INFO, "conventions", FX_INSERT_TITLE,
         "A strip whose insert is off, names another engine, or whose engine holds another "
         "model than the plan sets, or names an engine where the plan takes the insert off.",
         lambda state: fx_insert_findings(state, plan), scope=RuleScope.CONVENTION)
@@ -5847,7 +5868,7 @@ def sheet_differs_findings(state: ConsoleState, plan: dict) -> list[Finding]:
                  for w in differ]
         shown = "; ".join(whats[:4]) + (f"; and {len(whats) - 4} more" if len(whats) > 4 else "")
         findings.append(Diagnostic.audit(
-            "CV023", Severity.WARNING, "sheets", "Sheet Differs From Desk",
+            "CV023", Severity.INFO, "sheets", "Sheet Differs From Desk",
             f'{where}: "{quoted}." The desk does not have this yet ({len(differ)} '
             f"setting{'s' if len(differ) != 1 else ''}: {shown}). Nothing is written until you "
             "apply it, or undo the edit.",
@@ -5865,7 +5886,7 @@ def sheet_differs_rule(plan: dict) -> AuditRule | None:
     if not meta.get("sheet_pending"):
         return None
     return AuditRule(
-        SHEET_DIFFERS_RULE_ID, Severity.WARNING, "sheets", SHEET_DIFFERS_TITLE,
+        SHEET_DIFFERS_RULE_ID, Severity.INFO, "sheets", SHEET_DIFFERS_TITLE,
         "A sheet edit saved in Build's step 04 that the desk does not have yet.",
         lambda state: sheet_differs_findings(state, plan), scope=RuleScope.CONVENTION)
 
@@ -5953,66 +5974,66 @@ _T = f"{FADER_TOLERANCE_DB:g}dB"
 
 #: The plan comparisons and the scope summary. See the section comment.
 PLAN_RULE_CATALOGUE: tuple[RuleInfo, ...] = (
-    RuleInfo("CV001", Severity.WARNING, "conventions", "Mute Contradicts Plan",
+    RuleInfo("CV001", Severity.INFO, "conventions", "Mute Contradicts Plan",
              "The plan mutes a channel or aux, and it is unmuted on the desk.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV002", Severity.WARNING, "conventions", "Fader Level Contradicts Plan",
+    RuleInfo("CV002", Severity.INFO, "conventions", "Fader Level Contradicts Plan",
              f"A channel or aux fader is more than {_T} from the level the plan states.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV003", Severity.WARNING, "conventions", "DCA Membership Contradicts Plan",
+    RuleInfo("CV003", Severity.INFO, "conventions", "DCA Membership Contradicts Plan",
              "The plan puts a channel or aux in a DCA, and the desk does not have it there.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV004", Severity.WARNING, "conventions", "Mute Group Membership Contradicts Plan",
+    RuleInfo("CV004", Severity.INFO, "conventions", "Mute Group Membership Contradicts Plan",
              "The plan puts a channel or aux in a mute group, and the desk does not have it there.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV005", Severity.WARNING, "conventions", "Patch Contradicts Plan",
+    RuleInfo("CV005", Severity.INFO, "conventions", "Patch Contradicts Plan",
              "A channel or aux is patched from a different input socket than the plan states, "
              "or from none.",
              RUNS_PLAN_AUDIT),
-    RuleInfo(BUS_SEND_DRIFT_RULE_ID, Severity.WARNING, "conventions", BUS_SEND_DRIFT_TITLE,
+    RuleInfo(BUS_SEND_DRIFT_RULE_ID, Severity.INFO, "conventions", BUS_SEND_DRIFT_TITLE,
              "A send the plan states, from a channel or aux to a bus or Matrix, is off on the "
              f"desk, in the other pre/post mode, or (in `atoo audit --plan`) more than {_T} "
              "from the plan's level.",
              RUNS_PLAN),
-    RuleInfo(MAIN_ROUTE_DRIFT_RULE_ID, Severity.WARNING, "conventions", MAIN_ROUTE_DRIFT_TITLE,
+    RuleInfo(MAIN_ROUTE_DRIFT_RULE_ID, Severity.INFO, "conventions", MAIN_ROUTE_DRIFT_TITLE,
              "A channel's route to a Main is off where the plan routes it, or on where the plan "
              "has no such route.",
              RUNS_PLAN),
-    RuleInfo("CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+    RuleInfo("CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
              "A channel's trim, balance, polarity, head-amp gain, high-pass, hi-cut, tilt or EQ "
              "is not what the plan states.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV009", Severity.WARNING, "conventions", "Undeclared Physical Output Patch",
+    RuleInfo("CV009", Severity.INFO, "conventions", "Undeclared Physical Output Patch",
              "An output socket carries a signal the plan does not put there: nothing in the "
              "plan routes to that socket, or the plan routes something else to it. Often left "
              "over from an earlier show or from patching by hand.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV010", Severity.WARNING, "conventions", "Bus Mute Contradicts Plan",
+    RuleInfo("CV010", Severity.INFO, "conventions", "Bus Mute Contradicts Plan",
              "The plan mutes a bus, and it is unmuted on the desk.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV011", Severity.WARNING, "conventions", "Bus Fader Level Contradicts Plan",
+    RuleInfo("CV011", Severity.INFO, "conventions", "Bus Fader Level Contradicts Plan",
              f"A bus fader is more than {_T} from the level the plan states.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV012", Severity.WARNING, "conventions", "DCA Mute Contradicts Plan",
+    RuleInfo("CV012", Severity.INFO, "conventions", "DCA Mute Contradicts Plan",
              "The plan mutes a DCA, and it is unmuted on the desk.",
              RUNS_PLAN_AUDIT),
-    RuleInfo("CV013", Severity.WARNING, "conventions", "DCA Fader Level Contradicts Plan",
+    RuleInfo("CV013", Severity.INFO, "conventions", "DCA Fader Level Contradicts Plan",
              f"A DCA fader is more than {_T} from the level the plan states.",
              RUNS_PLAN_AUDIT),
     RuleInfo("CV014", Severity.WARNING, "conventions", "Talkback Strip Holds A Plan Input",
              "Talkback is assigned to channel 40 or aux 8, and the plan puts an ordinary input "
              "on that strip, so the talk mic and the input share it.",
              RUNS_PLAN_AUDIT),
-    RuleInfo(FX_INSERT_RULE_ID, Severity.WARNING, "conventions", FX_INSERT_TITLE,
+    RuleInfo(FX_INSERT_RULE_ID, Severity.INFO, "conventions", FX_INSERT_TITLE,
              "An insert on a channel, bus, Main or Matrix is not what the plan sets: it names "
              "another FX slot or none, it is switched off, the slot holds another effect, or an "
              "insert the plan takes off is back on.",
              RUNS_PLAN),
-    RuleInfo(ROUTE_DRIFT_RULE_ID, Severity.WARNING, "conventions", ROUTE_DRIFT_TITLE,
+    RuleInfo(ROUTE_DRIFT_RULE_ID, Severity.INFO, "conventions", ROUTE_DRIFT_TITLE,
              "Every send and route the plan gives a channel is off on the desk, so it reaches "
              "none of the places the plan sends it.",
              RUNS_PLAN),
-    RuleInfo(MUTE_DRIFT_RULE_ID, Severity.WARNING, "conventions", MUTE_DRIFT_TITLE,
+    RuleInfo(MUTE_DRIFT_RULE_ID, Severity.INFO, "conventions", MUTE_DRIFT_TITLE,
              "A channel, aux, bus, DCA, Main or Matrix is muted on the desk, and the plan leaves "
              "it unmuted.",
              RUNS_PLAN),
@@ -6020,11 +6041,11 @@ PLAN_RULE_CATALOGUE: tuple[RuleInfo, ...] = (
              "A send or route is on at the desk that the plan does not have, such as a channel "
              "sent to a bus, Matrix or Main the plan never sends it to.",
              RUNS_PLAN),
-    RuleInfo(PHANTOM_RULE_ID, Severity.WARNING, "conventions", PHANTOM_TITLE,
+    RuleInfo(PHANTOM_RULE_ID, Severity.INFO, "conventions", PHANTOM_TITLE,
              "48V on a channel's input socket is not what the input list's phantom column "
              "says: on where it says FALSE, or off where it says TRUE.",
              RUNS_PLAN),
-    RuleInfo(BUS_WIDTH_RULE_ID, Severity.WARNING, "conventions", BUS_WIDTH_TITLE,
+    RuleInfo(BUS_WIDTH_RULE_ID, Severity.INFO, "conventions", BUS_WIDTH_TITLE,
              "A bus is mono on the desk where the plan makes it stereo, or stereo where the "
              "plan makes it mono.",
              RUNS_PLAN),
@@ -6032,16 +6053,16 @@ PLAN_RULE_CATALOGUE: tuple[RuleInfo, ...] = (
              "Talkback reaches some of the monitor mixes the plan builds but not this one, so "
              "whoever listens to it cannot hear you.",
              RUNS_PLAN),
-    RuleInfo(TALKBACK_MONITORS_NOTE_RULE_ID, Severity.INFO, "conventions",
+    RuleInfo(TALKBACK_MONITORS_NOTE_RULE_ID, Severity.NOTE, "conventions",
              TALKBACK_MONITORS_NOTE_TITLE,
              "Names the monitor mixes the talkback check counted, and how many talkback "
              "reaches, so a mix it did not count is plain to see.",
              RUNS_PLAN),
-    RuleInfo(SHEET_DIFFERS_RULE_ID, Severity.WARNING, "sheets", SHEET_DIFFERS_TITLE,
+    RuleInfo(SHEET_DIFFERS_RULE_ID, Severity.INFO, "sheets", SHEET_DIFFERS_TITLE,
              "An edit saved in Build's step 04 is not on the desk yet. The finding quotes the "
              "cell, and clears once you apply the plan, undo the edit, or set the desk to match.",
              RUNS_PLAN),
-    RuleInfo(SCOPE_SUMMARY_RULE_ID, Severity.INFO, "scope", "Findings Withheld From This Report",
+    RuleInfo(SCOPE_SUMMARY_RULE_ID, Severity.NOTE, "scope", "Findings Withheld From This Report",
              "With a plan, a finding about a strip the plan never mentions, or about a setting "
              "the plan states and a comparison with the plan already checks, is left out. This "
              "line counts what was left out and why, so a shorter report is never mistaken for "
@@ -6080,7 +6101,7 @@ def _diff_matrix_sends(
         target = f'{position_label(f"/mtx/{idx}")} "{name}"'
         if state.flag(f"{send_base}/on") is False and ("mtx", idx) not in spoken_for:
             findings.append(Diagnostic.audit(
-                "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                 f"{label}: plan states a send to {target}, live console reads off.",
                 (f"{send_base}/on",)))
         level_db = send.get("level_db")
@@ -6088,7 +6109,7 @@ def _diff_matrix_sends(
             live_lvl = state.number(f"{send_base}/lvl")
             if live_lvl is not None and abs(float(level_db) - live_lvl) > FADER_TOLERANCE_DB:
                 findings.append(Diagnostic.audit(
-                    "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                    "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                     f"{label}: plan says send to {target} is {level_db:g}dB, live console "
                     f"reads {live_lvl:g}dB (tolerance {FADER_TOLERANCE_DB:g}dB).",
                     (f"{send_base}/lvl",)))
@@ -6096,7 +6117,7 @@ def _diff_matrix_sends(
         live_mode = state.text(f"{send_base}/mode")
         if wing_mode is not None and live_mode is not None and live_mode != wing_mode:
             findings.append(Diagnostic.audit(
-                "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                 f"{label}: plan says send to {target} mode is {send.get('mode')!r} "
                 f"({wing_mode}), live console reads {live_mode}.",
                 (f"{send_base}/mode",)))
@@ -6136,7 +6157,7 @@ def _diff_bus_sends(
         # plan regardless of what mode/level say.
         if state.flag(f"{send_base}/on") is False and ("bus", bidx) not in spoken_for:
             findings.append(Diagnostic.audit(
-                "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                 f"{label}: plan states a send to {bus_name}, live console reads off."
                 + _cite(provenance, "bus_sends"),
                 (f"{send_base}/on",),
@@ -6147,7 +6168,7 @@ def _diff_bus_sends(
             live_lvl = state.number(f"{send_base}/lvl")
             if live_lvl is not None and abs(float(level_db) - live_lvl) > FADER_TOLERANCE_DB:
                 findings.append(Diagnostic.audit(
-                    "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                    "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                     f"{label}: plan says send to {bus_name} is {level_db:g}dB, live console "
                     f"reads {live_lvl:g}dB (tolerance {FADER_TOLERANCE_DB:g}dB)."
                     + _cite(provenance, "bus_sends"),
@@ -6165,7 +6186,7 @@ def _diff_bus_sends(
             live_mode = state.text(f"{send_base}/mode")
             if wing_mode is not None and live_mode is not None and live_mode != wing_mode:
                 findings.append(Diagnostic.audit(
-                    "CV006", Severity.WARNING, "conventions", "Bus Send Contradicts Plan",
+                    "CV006", Severity.INFO, "conventions", "Bus Send Contradicts Plan",
                     f"{label}: plan says send to {bus_name} mode is {mode!r} "
                     f"({wing_mode}), live console reads {live_mode}."
                     + _cite(provenance, "bus_sends"),
@@ -6191,7 +6212,7 @@ def _diff_main_routes(
         main_base = f"{base}/main/{route_index}"
         if state.flag(f"{main_base}/on") is False:
             findings.append(Diagnostic.audit(
-                "CV007", Severity.WARNING, "conventions", "Main Route Contradicts Plan",
+                "CV007", Severity.INFO, "conventions", "Main Route Contradicts Plan",
                 f"{label}: plan says this channel routes directly to Main {route_index}, "
                 f"live console reads off." + _cite(provenance, "main_routes"),
                 (f"{main_base}/on",),
@@ -6211,7 +6232,7 @@ def _diff_main_routes(
         main_base = f"{base}/main/{main_index}"
         if state.flag(f"{main_base}/on"):
             findings.append(Diagnostic.audit(
-                "CV007", Severity.WARNING, "conventions", "Main Route Contradicts Plan",
+                "CV007", Severity.INFO, "conventions", "Main Route Contradicts Plan",
                 f"{label}: plan lists no direct route from this channel to Main "
                 f"{main_index}, live console reads on." + _cite(provenance, "main_routes"),
                 (f"{main_base}/on",),
@@ -6227,15 +6248,16 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
     read. See this section's own header comment for what's covered and
     what's deliberately deferred.
 
-    All findings here use Severity.WARNING -- a documented, deliberate
-    simplification (real per-field severity nuance, e.g. a patch
-    mismatch plausibly mattering more than a 0.6dB fader gap, is left for
-    later rather than invented here)."""
+    All findings here are INFO (the desk differing from the
+    plan is something that might need to go back into the plan, or be
+    checked) -- one level for every field, a documented simplification
+    (per-field nuance, e.g. a patch mismatch plausibly mattering more than
+    a 0.6dB fader gap, is left for later rather than invented here)."""
     findings: list[Finding] = []
     drift = _route_drift(state, plan)
     cut_off = _routes_cv016_names(drift)
     for entry in plan.get("channels", []):
-        base = f"/{entry['bank']}/{entry['channel']}"
+        base = _strip_base(entry)
         if state.name(base) is None:
             continue  # this plan channel's live state was never read
         provenance = entry.get("provenance") or {}
@@ -6249,7 +6271,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             live_muted = state.mute(base)
             if not live_muted:
                 findings.append(Diagnostic.audit(
-                    "CV001", Severity.WARNING, "conventions", "Mute Contradicts Plan",
+                    "CV001", Severity.INFO, "conventions", "Mute Contradicts Plan",
                     f"{label}: plan says muted={muted!r}, live console reads "
                     f"muted={live_muted!r}." + _cite(provenance, "fader"),
                     (f"{base}/mute",),
@@ -6261,7 +6283,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             if live_db is None or abs(float(fader_db) - live_db) > FADER_TOLERANCE_DB:
                 live_text = "unread" if live_db is None else f"{live_db:g}dB"
                 findings.append(Diagnostic.audit(
-                    "CV002", Severity.WARNING, "conventions", "Fader Level Contradicts Plan",
+                    "CV002", Severity.INFO, "conventions", "Fader Level Contradicts Plan",
                     f"{label}: plan says {fader_db:g}dB, live console reads {live_text} "
                     f"(tolerance {FADER_TOLERANCE_DB:g}dB)." + _cite(provenance, "fader"),
                     (f"{base}/fdr",),
@@ -6273,7 +6295,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
                 state, base, dca_names, dca_indices(state), "/dca/{}", _DCA_TAG_RE)
             if missing:
                 findings.append(Diagnostic.audit(
-                    "CV003", Severity.WARNING, "conventions", "DCA Membership Contradicts Plan",
+                    "CV003", Severity.INFO, "conventions", "DCA Membership Contradicts Plan",
                     f"{label}: plan says it belongs to DCA(s) {', '.join(sorted(missing))}, but "
                     "live tags don't show that membership." + _cite(provenance, "dca"),
                     (f"{base}/tags",),
@@ -6285,7 +6307,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
                 state, base, mute_group_names, mute_group_indices(state), "/mgrp/{}", _MUTE_GROUP_TAG_RE)
             if missing:
                 findings.append(Diagnostic.audit(
-                    "CV004", Severity.WARNING, "conventions", "Mute Group Membership Contradicts Plan",
+                    "CV004", Severity.INFO, "conventions", "Mute Group Membership Contradicts Plan",
                     f"{label}: plan says it belongs to mute group(s) {', '.join(sorted(missing))}, "
                     "but live tags don't show that membership." + _cite(provenance, "mute_group"),
                     (f"{base}/tags",),
@@ -6303,7 +6325,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
                 # to paste this back into the column it came from.
                 live_text = "unpatched" if live_patch is None else format_socket(*live_patch)
                 findings.append(Diagnostic.audit(
-                    "CV005", Severity.WARNING, "conventions", "Patch Contradicts Plan",
+                    "CV005", Severity.INFO, "conventions", "Patch Contradicts Plan",
                     f"{label}: plan says patched to {format_socket(*expected)}, live console "
                     f"reads {live_text}." + _cite(provenance, "patch"),
                     (f"{base}/in/conn/grp", f"{base}/in/conn/in"),
@@ -6334,7 +6356,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             live_trim = state.number(f"{base}/in/set/trim")
             if live_trim is not None and abs(float(trim_db) - live_trim) > FADER_TOLERANCE_DB:
                 findings.append(Diagnostic.audit(
-                    "CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+                    "CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
                     f"{label}: plan says trim is {trim_db:g}dB, live console reads {live_trim:g}dB "
                     f"(tolerance {FADER_TOLERANCE_DB:g}dB)." + _cite(provenance, "processing"),
                     (f"{base}/in/set/trim",),
@@ -6345,7 +6367,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             live_bal = state.number(f"{base}/in/set/bal")
             if live_bal is not None and abs(float(balance_db) - live_bal) > FADER_TOLERANCE_DB:
                 findings.append(Diagnostic.audit(
-                    "CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+                    "CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
                     f"{label}: plan says balance is {balance_db:g}dB, live console reads "
                     f"{live_bal:g}dB (tolerance {FADER_TOLERANCE_DB:g}dB)." + _cite(provenance, "processing"),
                     (f"{base}/in/set/bal",),
@@ -6356,7 +6378,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             live_invert = state.flag(f"{base}/in/set/inv")
             if live_invert is not None and bool(invert) != bool(live_invert):
                 findings.append(Diagnostic.audit(
-                    "CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+                    "CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
                     f"{label}: plan says invert={invert!r}, live console reads "
                     f"invert={live_invert!r}." + _cite(provenance, "processing"),
                     (f"{base}/in/set/inv",),
@@ -6377,7 +6399,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
                 live_gain = state.number(f"/io/in/{group}/{socket}/g")
                 if live_gain is not None and abs(float(gain_db) - live_gain) > HEAD_AMP_GAIN_TOLERANCE_DB:
                     findings.append(Diagnostic.audit(
-                        "CV008", Severity.WARNING, "conventions", "Processing Contradicts Plan",
+                        "CV008", Severity.INFO, "conventions", "Processing Contradicts Plan",
                         f"{label}: plan says head-amp gain on {group} {socket} is {gain_db:g}dB, "
                         f"live console reads {live_gain:g}dB (tolerance {HEAD_AMP_GAIN_TOLERANCE_DB:g}dB)."
                         + _cite(provenance, "processing"),
@@ -6418,7 +6440,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
         expected = declared.get((group, socket))
         if expected is None:
             findings.append(Diagnostic.audit(
-                "CV009", Severity.WARNING, "conventions", "Undeclared Physical Output Patch",
+                "CV009", Severity.INFO, "conventions", "Undeclared Physical Output Patch",
                 f"{format_socket(group, socket)} is patched to {live[0]} {live[1]} on the live console, but "
                 "no bus or output in the plan routes anywhere to this socket -- likely leftover "
                 "from an earlier apply, a different show, or manual patching.",
@@ -6426,7 +6448,7 @@ def diff_against_plan(state: ConsoleState, plan: dict) -> list[Finding]:
             ))
         elif live != expected:
             findings.append(Diagnostic.audit(
-                "CV009", Severity.WARNING, "conventions", "Undeclared Physical Output Patch",
+                "CV009", Severity.INFO, "conventions", "Undeclared Physical Output Patch",
                 f"{format_socket(group, socket)}: plan routes this socket to {expected[0]} {expected[1]}, "
                 f"live console reads {live[0]} {live[1]} instead.",
                 (f"/io/out/{group}/{socket}/grp", f"/io/out/{group}/{socket}/in"),
@@ -6946,7 +6968,12 @@ def coverage_caveat(state: ConsoleState) -> str | None:
     the shortening is the list of rule ids, because that is the part an
     engineer acts on -- "R002 is dark" tells him to go and look at the
     output patch himself.
+
+    None for a reading that never reached the desk: it is
+    not a narrow reading, and W006 says what it is.
     """
+    if getattr(state, "unreachable", None):
+        return None
     dark = unanswerable_rule_ids(state)
     if not dark:
         return None
@@ -7038,13 +7065,13 @@ def send_fields_for(bank: str) -> tuple[tuple[str, str], ...]:
 
 def console_read_plan(
     *,
-    channels: int = 40,
-    aux: int = 8,
-    buses: int = 16,
-    mains: int = 4,
-    matrices: int = 8,
-    dcas: int = 16,
-    mute_groups: int = 8,
+    channels: int = console_facts.READ_COUNTS["channels"],
+    aux: int = console_facts.READ_COUNTS["aux"],
+    buses: int = console_facts.READ_COUNTS["buses"],
+    mains: int = console_facts.READ_COUNTS["mains"],
+    matrices: int = console_facts.READ_COUNTS["matrices"],
+    dcas: int = console_facts.READ_COUNTS["dcas"],
+    mute_groups: int = console_facts.READ_COUNTS["mute_groups"],
     fx_slots: int = console_facts.FX_SLOTS,
     input_sockets: dict[str, int] | None = None,
     output_sockets: dict[str, int] | None = None,
@@ -7417,13 +7444,13 @@ def names_read(state: ConsoleState, plan: list[tuple[str, str]]) -> dict[str, ob
 def read_console_state(
     console,
     *,
-    channels: int = 40,
-    aux: int = 8,
-    buses: int = 16,
-    mains: int = 4,
-    matrices: int = 8,
-    dcas: int = 16,
-    mute_groups: int = 8,
+    channels: int = console_facts.READ_COUNTS["channels"],
+    aux: int = console_facts.READ_COUNTS["aux"],
+    buses: int = console_facts.READ_COUNTS["buses"],
+    mains: int = console_facts.READ_COUNTS["mains"],
+    matrices: int = console_facts.READ_COUNTS["matrices"],
+    dcas: int = console_facts.READ_COUNTS["dcas"],
+    mute_groups: int = console_facts.READ_COUNTS["mute_groups"],
     fx_slots: int = console_facts.FX_SLOTS,
     input_sockets: dict[str, int] | None = None,
     output_sockets: dict[str, int] | None = None,
@@ -7525,10 +7552,17 @@ def read_console_state(
     # have can cost. The liveness check re-reads an address that already
     # answered, outside the progress count -- it is not part of the plan.
     families = UnansweredFamilies(lambda address: console.get(address) is not None)
+    # The first socket-level failure (the client judging the
+    # desk gone, or the network refusing the request), which makes the
+    # reading not a reading of the desk.
+    unreachable: list[str] = []
 
     def finished() -> ConsoleState:
+        gone = getattr(console, "gone", None)
         return ConsoleState(values, console_model=console_model,
-                            unasked_families=dict(families.unasked))
+                            unasked_families=dict(families.unasked),
+                            unreachable=(gone if isinstance(gone, str) else None)
+                            or (unreachable[0] if unreachable else None))
 
     # Imported here, not at module scope: `atoo.console` is the
     # network layer and this module is imported by `atoo build`,
@@ -7567,6 +7601,10 @@ def read_console_state(
             return
         if progress is not None:
             progress.finish_address(answered=reply is not None)
+        if reply is not None and getattr(reply, "is_socket_error", False):
+            if not unreachable:
+                unreachable.append(reply.args[0] if reply.args else "socket error")
+            return
         families.record(address, reply is not None)
         if reply is None:
             return

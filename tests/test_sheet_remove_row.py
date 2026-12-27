@@ -20,7 +20,7 @@ import json
 
 import pytest
 
-from atoo import capture, outputs_sheet, sheets, verify_plan
+from atoo import capture, outputs_sheet, plan_outputs, sheets, verify_plan
 from atoo.snapshot import load_snapshot
 from tests.test_capture import CHURCH
 from tests.test_user_sources_apply import _church_with_usr
@@ -124,7 +124,7 @@ def test_a_removed_main_takes_its_routes_its_matrix_feeds_and_its_sockets(show):
     assert "are no longer routed to it" in said
     assert "CRD 31, CRD 32, USB 41, USB 42 are no longer fed from it" in said
     feeds = {key: [f for f in feed if f[0] == "main"]
-             for key, feed in sheets.plan_compat.matrix_feeds(plan).items()}
+             for key, feed in plan_outputs.matrix_feeds(plan).items()}
     assert not any(feeds.values())
     # Other rows that named it as a source no longer do, in the plan and the file.
     assert "Matrix 2's sources no longer name Main, which busses.csv takes out (OFF)." in said
@@ -145,7 +145,7 @@ def test_a_removed_matrix_takes_the_sends_into_it(show):
     assert r.status_code == 200, r.text
     plan = _plan(show)
     assert "MON SPKRS" not in plan["outputs"]
-    assert "MON SPKRS" not in sheets.plan_compat.matrix_feeds(plan)
+    assert "MON SPKRS" not in plan_outputs.matrix_feeds(plan)
     said = _notes(r.json())
     assert "Matrix 2 'MON SPKRS' is removed" in said
     assert "Click, Guide, Main no longer send to it" in said
@@ -197,7 +197,7 @@ def test_the_page_has_a_remove_row_button_on_each_sheet(show):
     js = show.get("/static/setup.js").text
     for wanted in ('"data-bus-remove"', '"data-out-remove"', '"data-out-remove-run"',
                    '"data-user-remove"', "function removeOutRun",
-                   'title="Remove row" aria-label="Remove row"', "function removeBusRow",
+                   "function removeBusRow",
                    "function removeOutRow", "function removeUserRow", 'const REMOVED = "OFF"',
                    "row-removed-tag"):
         assert wanted in js, wanted

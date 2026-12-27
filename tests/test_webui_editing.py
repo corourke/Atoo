@@ -89,7 +89,7 @@ def test_an_empty_file_takes_whatever_is_written_into_it():
 # ---- the input list -------------------------------------------------------
 
 CSV = (
-    "name,socket,category,type,model,phantom,notes,rig\r\n"  # not canonical order
+    "name,patch,category,type,model,phantom,notes,rig\r\n"  # not the file's own order
     '"Kick",AES50-A 1,drums,Mic,,yes,,drum riser\r\n'
     "Snare,AES50-A 2,drums,Mic,,FALSE,\"top,\r\nand bottom\",drum riser\r\n"
     "MLD VOX,AES50-A 9,vocals,Mic,,TRUE,lead,\r\n"
@@ -133,14 +133,14 @@ def test_rows_added_and_removed():
                                           "type": "DI", "phantom": "FALSE"}})
     out, summary = source_edit.splice_input_list(CSV, rows)
     assert summary["added"] == 1 and summary["removed"] == 1
-    assert out == ('name,socket,category,type,model,phantom,notes,rig\r\n'
+    assert out == ('name,patch,category,type,model,phantom,notes,rig\r\n'
                    '"Kick",AES50-A 1,drums,Mic,,yes,,drum riser\r\n'
                    "MLD VOX,AES50-A 9,vocals,Mic,,TRUE,lead,\r\n"
                    "Keys L,,keys,DI,,FALSE,,\r\n")
 
 
 def test_a_file_with_no_final_newline_keeps_none():
-    text = "socket,name,category,type,phantom\nLCL 1,Kick,drums,Mic,FALSE"
+    text = "patch,name,category,type,phantom\nLCL 1,Kick,drums,Mic,FALSE"
     out, _ = source_edit.splice_input_list(
         text, [{"line": 0, "values": {}},
                {"line": None, "values": {"name": "Snare", "category": "drums", "type": "Mic",
@@ -148,21 +148,19 @@ def test_a_file_with_no_final_newline_keeps_none():
     assert out == text + "\n,Snare,drums,Mic,FALSE"
 
 
-@pytest.mark.parametrize("sent", ["patch", "socket"])
-def test_a_value_for_a_column_the_file_lacks_adds_the_column(sent):
-    """A new column is written under the current name, `patch`, whichever name the page sent the value under."""
-    text = "name,category,type,phantom\nKick,drums,Mic,FALSE\n"
-    out, summary = source_edit.splice_input_list(text, [{"line": 0, "values": {sent: "LCL 1"}}])
-    assert summary["columns_added"] == ["patch"]
-    assert out == "name,category,type,phantom,patch\nKick,drums,Mic,FALSE,LCL 1\n"
+def test_a_value_for_a_column_the_file_lacks_adds_it_in_its_place():
+    """A new column goes where `input_list.ALL_COLUMNS` puts it: `patch` before `name`, `preset` after `phantom`."""
+    text = "name,category,type,phantom,notes\nKick,drums,Mic,FALSE,\n"
+    out, summary = source_edit.splice_input_list(
+        text, [{"line": 0, "values": {"patch": "LCL 1", "preset": "Kick In"}}])
+    assert summary["columns_added"] == ["patch", "preset"]
+    assert out == "patch,name,category,type,phantom,preset,notes\nLCL 1,Kick,drums,Mic,FALSE,Kick In,\n"
 
 
-@pytest.mark.parametrize("header", ["socket", "patch"])
-def test_a_save_keeps_the_patch_columns_header_byte_for_byte(header):
-    """The page sends the patch as `patch`; a file headed
-    `socket` (every list written before 2026-09-28, the maintainer's bundles
-    among them) has it written into its own `socket` column, and its
-    header line is not touched. Nor is any row the Save did not change."""
+def test_a_save_keeps_the_header_byte_for_byte():
+    """The header line is not touched by a Save that adds no column, nor is
+    any row the Save did not change."""
+    header = "patch"
     text = (f"{header},name,category,type,model,phantom,notes\r\n"
             "AES50-A 1,Kick,drums,Mic,Beta91A,TRUE,\r\n"
             ",Snare,drums,Mic,,FALSE,\r\n")
@@ -183,7 +181,7 @@ def test_a_save_keeps_the_patch_columns_header_byte_for_byte(header):
 
 
 def test_a_save_that_changes_nothing_returns_the_file_itself():
-    text = "socket,name,category,type,phantom\nLCL 1,Kick,drums,Mic,FALSE\n"
+    text = "patch,name,category,type,phantom\nLCL 1,Kick,drums,Mic,FALSE\n"
     out, _ = source_edit.splice_input_list(text, [{"line": 0, "values": {"patch": "LCL 1"}}])
     assert out == text
 
@@ -228,7 +226,7 @@ def test_the_sources_carry_what_an_editor_needs(show):
     for slot in ("conventions", "input_list", "instructions"):
         assert len(data[slot]["sha256"]) == 64, slot
     assert data["instructions"]["text"] == (show.directory / "instructions.md").read_text()
-    assert data["input_list"]["header"][:2] == ["socket", "name"]
+    assert data["input_list"]["header"][:2] == ["patch", "name"]
     assert data["input_list"]["records"][0]["line"] == 0
     assert data["plan_freshness"]["state"] == "none"
     # No sections view any more: nothing keyed on
@@ -435,7 +433,9 @@ def test_the_input_list_editor_marks_required_cells_and_asks_before_saving_a_bro
     marks say will not load -- a second Save writes it anyway."""
     js = show.get("/static/shell.js").text
     css = show.get("/static/styles.css").text
-    assert 'const REQUIRED_INPUT_COLUMNS = ["name", "category", "type"];' in js
+    # The required ones are the server's (`input_list.REQUIRED_COLUMNS`), less
+    # phantom, a checkbox.
+    assert 'requiredInputColumns = ((source && source.required) || []).filter((c) => c !== "phantom");' in js
     assert 'input.placeholder = "required";' in js
     assert 'cell.classList.toggle("is-required-empty", empty);' in js
     assert "if (problems.length && summary !== unloadableWarned) {" in js
@@ -496,7 +496,7 @@ def test_a_plan_whose_inputs_hash_as_recorded_is_current(tmp_path):
 
 
 @pytest.mark.parametrize("change, slot, code", [
-    (lambda d, h: (d / "input.csv").write_text("socket,name,category,type,phantom\n"), "input_list",
+    (lambda d, h: (d / "input.csv").write_text("patch,name,category,type,phantom\n"), "input_list",
      "plan.input-list-edited"),
     (lambda d, h: h.write_text("## Inputs\nNew.\n"), "conventions", "plan.conventions-edited"),
     (lambda d, h: (d / "instructions.md").write_text("## Channels\nNew.\n"), "instructions",
@@ -537,7 +537,7 @@ def test_a_plan_that_records_no_input_list_is_cannot_tell_not_stale(tmp_path):
     directory = webui_tests._build_bundle(tmp_path)
     house = webui_tests._house(tmp_path)
     plan = _plan_with(tmp_path, directory, house, input_record=False)
-    (directory / "input.csv").write_text("socket,name,category,type,phantom\n")
+    (directory / "input.csv").write_text("patch,name,category,type,phantom\n")
     result = _assess(plan, directory, house)
     assert result["state"] == "unknown"
     assert [u["slot"] for u in result["unknown"]] == ["input_list"]

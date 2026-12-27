@@ -91,6 +91,8 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Mapping, Sequence
 
+from atoo import console_facts as facts
+
 # --- the protocol (WING_Remote-Protocols-3.1-03.pdf pp93-98) ---------------
 # Moved here from an early experiment, whose spikes proved it;
 # nothing in the package imports from the experiments.
@@ -113,7 +115,9 @@ _TOKEN_COLLECTION_END = 0xDE
 _METER_TYPES = {"channel": 0xA0, "aux": 0xA1, "bus": 0xA2, "main": 0xA3, "matrix": 0xA4}
 
 #: Table 4's index ranges.
-STRIP_COUNTS = {"channel": 40, "aux": 8, "bus": 16, "main": 4, "matrix": 8}
+STRIP_COUNTS = {"channel": facts.CAPACITY["ch"], "aux": facts.CAPACITY["aux"],
+                "bus": facts.CAPACITY["bus"], "main": facts.CAPACITY["main"],
+                "matrix": facts.CAPACITY["mtx"]}
 
 #: The OSC base each meter type's strips have (`/ch/3`, `/mtx/2`), which is
 #: how a clip is named everywhere else in Watch.
@@ -568,8 +572,11 @@ class ClipMonitor:
                 return
             tcp.setblocking(False)
             declaration, ask, renewal = requests(udp.getsockname()[1])
+            # The renewal is timed from the request, read before the loop
+            # starts: a clock read later could already be one renewal on.
+            asked_at = self.clock()
             tcp.sendall(declaration + ask)
-            self._loop(udp, tcp, declaration, renewal)
+            self._loop(udp, tcp, declaration, renewal, asked_at)
         except OSError as exc:
             self._fail(f"the meter connection was lost ({_why(exc)}). Stop and Start watching "
                        "to try again.")
@@ -584,8 +591,16 @@ class ClipMonitor:
                         pass
 
     def _loop(self, udp: socket.socket, tcp: socket.socket, declaration: bytes,
-              renewal: bytes) -> None:
-        last_renew = self.clock()
+              renewal: bytes, asked_at: float) -> None:
+        last_renew = asked_at
+        # Meter packets are taken from the desk the TCP connection reached:
+        # its address as connected, not the name it was given, so a console
+        # named by host name still meters. A stand-in socket
+        # with no peer falls back to the name.
+        try:
+            desk = tcp.getpeername()[0]
+        except (OSError, AttributeError, IndexError, TypeError):
+            desk = self.host
         while not self._stop.is_set():
             now = self.clock()
             if now - last_renew >= RENEW_SECONDS:
@@ -605,7 +620,7 @@ class ClipMonitor:
                     raise ConnectionResetError(errno.ECONNRESET, "the console closed it")
             if udp in ready:
                 data, addr = udp.recvfrom(65535)
-                if addr[0] == self.host:
+                if addr[0] in (desk, self.host):
                     if self._record is not None:
                         write_recorded(self._record, self.clock() - (self._started_at or 0.0), data)
                     self.feed(data)

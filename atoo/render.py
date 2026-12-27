@@ -10,7 +10,7 @@ produces.
 
 from __future__ import annotations
 
-from atoo import plan_compat
+from atoo import plan_outputs
 from atoo.plan_schema import note_line
 
 
@@ -157,7 +157,7 @@ def _destination_desc(destination: dict | None) -> str:
         return "-> Matrix (wrong field -- state this on the matrix's own outputs[].fed_by instead)"
     label = destination.get("label")
     label_desc = f'"{label}"' if label else "(unlabeled)"
-    sockets = plan_compat.output_patches(destination)
+    sockets = plan_outputs.output_patches(destination)
     return f"-> Dedicated output {label_desc}, {_sockets_desc(sockets)}"
 
 
@@ -174,7 +174,7 @@ def _matrix_feeds_desc(plan: dict, name: str) -> str:
     or `?` when nothing feeds it."""
     fed_by = (plan.get("outputs") or {}).get(name, {}).get("fed_by")
     feeds = [_fed_by_desc(fed_by)] if fed_by else []
-    for kind, key, mode in plan_compat.matrix_feeds(plan).get(name, [])[1 if fed_by else 0:]:
+    for kind, key, mode in plan_outputs.matrix_feeds(plan).get(name, [])[1 if fed_by else 0:]:
         who = {"main": str(key), "bus": f"bus {key}", "channel": str(key)}[kind]
         feeds.append(f"{who} ({mode})" if mode else who)
     return ", ".join(feeds) or "?"
@@ -255,7 +255,7 @@ def render_plan(plan: dict, warnings: list) -> str:
     if plan.get("outputs"):
         lines += ["", "OUTPUTS"]
         for name, o in plan["outputs"].items():
-            sockets = plan_compat.output_patches(o)
+            sockets = plan_outputs.output_patches(o)
             lines.append(f"  {name:<20} {_sockets_desc(sockets)}")
             if o.get("kind") == "matrix":
                 lines.append(f"                       Fed by: {_matrix_feeds_desc(plan, name)}")

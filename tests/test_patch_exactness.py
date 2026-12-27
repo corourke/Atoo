@@ -8,7 +8,7 @@
    on a strip (PSE -> GATE) loses the old model's own values (PSE's depth and
    fast) when the model changes; Undo put the model back and the values came
    back as the model's defaults. The values under the OLD model are read and
-   journalled before the selector is written, so Undo restores the model and
+   journaled before the selector is written, so Undo restores the model and
    then them.
 
 The fake desk models both, as the real one does.
@@ -160,7 +160,7 @@ def test_undo_puts_back_the_old_models_own_values_after_a_model_change(model, tm
     result = apply_plan(_gate_plan(model), desk, dry_run=False, journal_path=journal_path,
                         target_filter=lambda t: t.address.startswith("/ch/1/gate/"))
     assert not result.aborted and not result.mismatches
-    # The old model's values were journalled before the selector was written ...
+    # The old model's values were journaled before the selector was written ...
     orphaned = {w.address: w.prior_value for w in result.writes if w.status == ORPHANED_STATUS}
     assert orphaned == {"/ch/1/gate/depth": 16.0, "/ch/1/gate/fast": 1}
     # ... and the desk really lost them.

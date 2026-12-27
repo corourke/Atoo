@@ -102,7 +102,7 @@ def test_the_served_assets_carry_the_far_left_check_box_and_the_touch_target(url
     # The box is made as the findings pane makes its own, and added to the
     # first cell, or it floats free.
     assert 'box.type = "checkbox"' in js
-    assert '<td class="col-hide"></td>' in js
+    # (the box in the first cell, as drawn: test_attribute_escaping.py's Watch rows)
     assert 'tr.querySelector(".col-hide").appendChild(makeHideCheck(f, false))' in js
     assert "makeHideButton" not in js
 

@@ -6,7 +6,6 @@ import pytest
 
 from atoo import diagnostics
 from atoo.diagnostics import (
-    COMPILE_PATH_ISSUE,
     Diagnostic,
     DiagnosticList,
     Severity,
@@ -15,6 +14,11 @@ from atoo.diagnostics import (
     sort_key,
     summary_line,
 )
+
+# These tests are about the finding machinery itself, with codes made up for
+# it ("x.y"), so the suite's check that each code has its line in
+# `atoo/finding_codes.py` is off here.
+pytestmark = pytest.mark.usefixtures("unregistered_codes")
 
 
 # --------------------------------------------------------------------------
@@ -82,34 +86,6 @@ def test_audit_constructor_keeps_the_rule_id_as_the_stable_code():
 
 def test_audit_constructor_accepts_a_string_severity():
     assert Diagnostic.audit("X", "error", "c", "t", "d").severity is Severity.ERROR
-
-
-def test_convention_constructor_keeps_section_and_line_provenance():
-    d = Diagnostic.convention("warning", "Busses", "the line as written", "had no effect")
-    assert d.where == "Busses"
-    assert d.section == "Busses"
-    assert d.line == "the line as written"
-    assert d.source == "conventions"
-
-
-def test_convention_constructor_can_override_where():
-    d = Diagnostic.convention("info", "(preamble)", "a line", "prose", where="preamble")
-    assert d.where == "preamble"
-    assert d.section == "(preamble)"     # provenance is not overwritten
-
-
-def test_dropped_constructor_is_a_warning_that_carries_a_tracking_issue():
-    """The category an earlier change was filed about. The maintainer's call (2026-09-19)
-    was that a limitation is not its own severity -- it is a warning. What
-    makes it legible is the tracking issue, not a fifth severity."""
-    d = Diagnostic.dropped("busses.Vocals", "membership exclusions aren't representable")
-    assert d.severity is Severity.WARNING
-    assert d.issue == COMPILE_PATH_ISSUE
-    assert d.where == "busses.Vocals"
-
-
-def test_dropped_constructor_takes_a_specific_tracking_issue():
-    assert Diagnostic.dropped("watch", "not carried", issue=49).issue == 49
 
 
 # --------------------------------------------------------------------------
@@ -185,7 +161,7 @@ def test_summary_line_counts_by_severity_not_as_one_total():
         Diagnostic(Severity.WARNING, "c", "m"),
         Diagnostic(Severity.INFO, "d", "m"),
     ]
-    assert summary_line(items) == "1 error(s), 2 warning(s), 1 note(s)"
+    assert summary_line(items) == "1 error(s), 2 warning(s), 1 info"
 
 
 def test_summary_line_is_empty_for_nothing():
@@ -214,9 +190,10 @@ def test_each_severity_gets_its_own_label():
         Diagnostic(Severity.ERROR, "b", "m2"),
         Diagnostic(Severity.WARNING, "c", "m3"),
         Diagnostic(Severity.INFO, "d", "m4"),
+        Diagnostic(Severity.NOTE, "e", "m5"),
     ])
     assert text.startswith("ERROR")
-    for label in ("ERROR", "WARNING", "NOTE"):
+    for label in ("ERROR", "WARNING", "INFO", "NOTE"):
         assert f"\n{label}" in f"\n{text}"
 
 
@@ -225,7 +202,7 @@ def test_critical_is_gone_and_stays_gone():
     blocked everything it would have. A watch.json is the only file on
     disk that can still carry the word, and the loader says what to
     change -- see `test_watch_conditions.py`."""
-    assert [s.value for s in Severity] == ["error", "warning", "info"]
+    assert [s.value for s in Severity] == ["error", "warning", "info", "note"]
     assert not hasattr(Severity, "CRITICAL")
 
 
@@ -249,18 +226,20 @@ def test_the_four_kinds_from_the_issue_render_distinguishably():
                    where='channel "Kick"'),
         Diagnostic(Severity.INFO, "conventions.prose-not-acted-on",
                    "prose, not acted on", where="preamble"),
-        Diagnostic.dropped('bus "INST Reverb"',
-                           "membership exclusions aren't supported yet"),
+        Diagnostic(Severity.WARNING, "x.limitation",
+                   "membership exclusions aren't supported yet",
+                   where='bus "INST Reverb"', issue=29),
     ])
 
-    assert "ERROR" in text and "NOTE" in text
+    assert "ERROR" in text and "INFO" in text
     # the engineer's error says what to change
     assert 'Fix: use one of the patch-order names' in text
     # the limitation says, in as many words, that changing prose won't help
     assert "Not something you can fix in your conventions file" in text
     assert "a limitation of Atoo itself" in " ".join(text.split())
-    # ...without the tracker's number: a user reading this cannot use it, so it stays in the data, not the text.
-    assert f"issue #{COMPILE_PATH_ISSUE}" not in text
+    # ...without the tracker's number: a user reading this cannot use it,
+    # so it stays in the data, not the text.
+    assert "issue " + "#29" not in text
     # ...and the ordinary warning says neither of those things
     kick_block = [b for b in text.split("\n\n") if "Kick" in b][0]
     assert "Fix:" not in kick_block
@@ -280,8 +259,8 @@ def test_render_omits_the_code_line_when_there_is_no_code():
 
 
 def test_render_shows_the_source_line_when_the_producer_captured_one():
-    text = render([Diagnostic.convention(
-        "warning", "Busses", "Vocals bus does the thing", "had no effect")])
+    text = render([Diagnostic(Severity.WARNING, "x.y", "had no effect", where="Busses",
+                              category="Busses", line="Vocals bus does the thing")])
     assert "Your line: Vocals bus does the thing" in text
 
 

@@ -25,7 +25,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from atoo import bundle
+from atoo import save as save_module
 from atoo import build_log as build_log_module
+from atoo import made_from as made_from_module
 from atoo import console_facts as facts
 from atoo import conventions_audit
 from atoo import install_info
@@ -108,7 +110,7 @@ def _note_diagnostic(note) -> diagnostics.Diagnostic:
     # detail (`finding_groups.DETAIL_NOTE_SOURCES`), never a warning.
     detail = finding_groups.is_detail_note(note)
     return diagnostics.Diagnostic(
-        severity=diagnostics.Severity.INFO if detail else diagnostics.Severity.WARNING,
+        severity=diagnostics.Severity.NOTE if detail else diagnostics.Severity.WARNING,
         code="",
         # note_line() prefixes the source tag when there is one, so a
         # note keeps saying which pass produced it.
@@ -124,7 +126,9 @@ SHOW_HELP = (
     "no manifest to maintain. Each command takes the pieces it "
     "needs from the directory instead of being handed them one flag at a time, and "
     "everything a run produces is written back into it. An explicit flag always wins over "
-    "the bundle, so --show DIR --plan elsewhere.json reads that plan. More: https://docs.atoo.app/build/show-bundles/"
+    "the bundle, so --show DIR --plan elsewhere.json reads that plan. A bare name that is not "
+    "a folder here is the show of that name in your working folder (~/.atoo.config's "
+    "[workspace]). More: https://docs.atoo.app/build/show-bundles/"
 )
 
 
@@ -185,11 +189,27 @@ def for_show(provider, show):
 def _open_bundle(args: argparse.Namespace):
     """The `--show` directory as a `bundle.Bundle`, or None when not given.
 
+    A bare name (no folder in it) that is not a folder here is looked for in
+    the working folder `~/.atoo.config`'s `[workspace]` names, where `atoo init`
+    and `atoo ui`'s New show... put shows (`atoo ui --show
+    touringband` from any folder). Where it was found is said on stderr. A
+    path that exists here always wins.
+
     Raises `bundle.BundleError` with an already-user-facing message, the
     same contract `_LoadError` has.
     """
     show = getattr(args, "show", None)
-    return bundle.load(show) if show else None
+    if not show:
+        return None
+    path = Path(expand_home(show))
+    if not path.exists() and not path.is_absolute() and len(path.parts) == 1:
+        workspace = load_default_workspace()
+        if workspace is not None and (Path(workspace) / path).is_dir():
+            found = Path(workspace) / path
+            print(f"  NOTE --show {show}: not a folder here, so the one in the working folder "
+                  f"({config_value_for(workspace)}): {found}", file=sys.stderr)
+            return bundle.load(found)
+    return bundle.load(path)
 
 
 def _plan_layers(plan: dict, show, plan_path):
@@ -298,10 +318,12 @@ def _findings_meta(result) -> dict | None:
     return {
         "errors": [f.to_dict() for f in result.errors],
         "warnings": [f.to_dict() for f in result.warnings],
-        # 2026-09-25: the notes -- values decided where the conventions
-        # were silent (`inferred.py`), and things declared that nothing
-        # uses. The Setup UI's step-04 dock reads this key too.
+        # What might need to go back into the plan, or be checked; then the
+        # notes -- values decided where the conventions were silent
+        # (`inferred.py`) and other context. The Setup UI's
+        # step-04 dock reads these keys too.
         "info": [f.to_dict() for f in result.infos],
+        "note": [f.to_dict() for f in result.notes],
     }
 
 
@@ -498,7 +520,7 @@ def _fixup_finding(fixup: dict, still: list[str]) -> "diagnostics.Diagnostic":
             message=(f"{sent}; the corrected reply still has "
                      f"{len(still)} of them (below). First round: {listed}"))
     return diagnostics.Diagnostic(
-        severity=diagnostics.Severity.INFO, code="build.fixup", where="build", source="build",
+        severity=diagnostics.Severity.NOTE, code="build.fixup", where="build", source="build",
         message=(f"{_fixup_found(fixup)}; one fix-up "
                  f"round sent them back to {fixup['model']}, and the corrected reply passes. "
                  f"Fixed: {listed}"))
@@ -534,12 +556,17 @@ def _verify_worse(before, after) -> str:
 
 
 def _omissions_after(omissions: list, first_plan: dict, plan: dict, repaired: bool,
-                     critic_findings: list) -> tuple[list, list]:
+                     critic_findings: list, asked: bool = True) -> tuple[list, list]:
     """The critic's quoted omissions, checked again against the plan
     written, without asking the critic again. Returns `(critic_findings,
     build_findings)`: an omission carried out leaves the critic's list and
     is said at INFO (`build.critic-repair`); one still missing stays in it,
-    a WARNING, saying so.
+    saying so, and is a WARNING (the maintainer): the critic's
+    other findings are INFO, an opinion, but this is a line the engineer
+    wrote that the plan written is known not to carry out. `asked` is False when
+    no fix-up round was sent the omissions (the round was spent on the
+    reply's format, or this build has none), and the finding says that
+    instead.
 
     A line naming output sockets that the first plan did not patch is
     checked: carried out when the plan written patches them all. Any other
@@ -561,8 +588,10 @@ def _omissions_after(omissions: list, first_plan: dict, plan: dict, repaired: bo
         done = sockets <= patched if checked else repaired
         if not done:
             kept.append(dataclasses.replace(
-                finding, message=f"{finding.message} -- still not carried out after the "
-                                 "fix-up round"))
+                finding, severity=diagnostics.Severity.WARNING,
+                message=f"{finding.message} -- "
+                        + ("still not carried out after the fix-up round" if asked
+                           else "not carried out, and no fix-up round was sent it")))
             continue
         found = (f"the critic found '{finding.line}' not carried out in the first reply "
                  f"({finding.title or finding.message})")
@@ -574,7 +603,8 @@ def _omissions_after(omissions: list, first_plan: dict, plan: dict, repaired: bo
             message = (f"{found}; the fix-up round was asked to carry it out, and code can't "
                        "check this kind of line, so confirm it in the plan or at soundcheck")
         said.append(diagnostics.Diagnostic(
-            severity=diagnostics.Severity.INFO, code="build.critic-repair", where=finding.where,
+            severity=(diagnostics.Severity.NOTE if checked else diagnostics.Severity.INFO),
+            code="build.critic-repair", where=finding.where,
             line=finding.line, source="build", message=message))
     return kept, said
 
@@ -694,10 +724,16 @@ def _precheck_show(rows, show, console_model: "str | None") -> list[str]:
             if not out_cell and not src_cell:
                 continue
             where = f"{bundle.OUTPUTS}, {out_cell or f'line {n}'}"
+            if outputs_sheet.parse_monitor(out_cell) is not None:
+                # A monitor row: Monitor 1 or 2, and a source a
+                # monitor can listen to.
+                problems.extend(r.text() for r in outputs_sheet.monitor_row(out_cell, src_cell)[2])
+                continue
             socket = outputs_sheet.parse_output(out_cell)
             if socket is None:
                 problems.append(f"{where}: is not an output socket: write a group and a number, "
-                                "such as USB 5 or AES50-B 3, or a run of them, such as USB 1-16")
+                                "such as USB 5 or AES50-B 3, a run of them, such as USB 1-16, or "
+                                "Monitor 1 or 2")
                 continue
             limit = facts.output_socket_limit(socket[0], console_model)
             if socket[1] > limit:
@@ -759,7 +795,7 @@ def _lay_on_bus_sheet(plan: dict, show, input_csv: str,
         raise SheetRefused(bundle.BUSSES, "; ".join(r.text() for r in result.refusals))
 
     def info(message: str) -> diagnostics.Diagnostic:
-        return diagnostics.Diagnostic(severity=diagnostics.Severity.INFO, code="build.bus-sheet",
+        return diagnostics.Diagnostic(severity=diagnostics.Severity.NOTE, code="build.bus-sheet",
                                       where=bundle.BUSSES, message=message, source="build")
 
     findings = [info(f"{bundle.BUSSES} wins over the conventions: {change}.")
@@ -804,7 +840,7 @@ def _lay_on_sheets(plan: dict, show, input_csv: str, console_model: "str | None"
             continue
         said = sheets._socket_runs([{"group": g, "sockets": [n]} for g, n in sockets]) or "nowhere"
         findings.append(diagnostics.Diagnostic(
-            severity=diagnostics.Severity.INFO, code="build.outputs-sheet", where=bundle.BUSSES,
+            severity=diagnostics.Severity.NOTE, code="build.outputs-sheet", where=bundle.BUSSES,
             message=(f"{bundle.BUSSES} says {label} goes to {cell}, {bundle.OUTPUTS} says {said}: "
                      f"{bundle.OUTPUTS} is where each socket's source is kept, so it wins, and "
                      f"{bundle.BUSSES}'s Outputs column follows it. Edit {bundle.OUTPUTS}, or "
@@ -841,7 +877,7 @@ def _lay_on_user_sheet(plan: dict, show, console_model: "str | None") -> list:
     if result.refusals:
         raise SheetRefused(bundle.USER, "; ".join(r.text() for r in result.refusals))
     findings = [diagnostics.Diagnostic(
-        severity=diagnostics.Severity.INFO, code="build.user-sheet", where=bundle.USER,
+        severity=diagnostics.Severity.NOTE, code="build.user-sheet", where=bundle.USER,
         message=f"{bundle.USER} wins over the conventions: {change}.", source="build")
         for change in result.changes]
     plan.clear()
@@ -873,7 +909,7 @@ def _lay_on_outputs_sheet(plan: dict, show, console_model: "str | None",
     if result.refusals:
         raise SheetRefused(bundle.OUTPUTS, "; ".join(r.text() for r in result.refusals))
     findings = [diagnostics.Diagnostic(
-        severity=diagnostics.Severity.INFO, code="build.outputs-sheet", where=bundle.OUTPUTS,
+        severity=diagnostics.Severity.NOTE, code="build.outputs-sheet", where=bundle.OUTPUTS,
         message=f"{bundle.OUTPUTS} wins over the conventions: {change}.", source="build")
         for change in result.changes]
     findings += _sheet_overrides_said(plan, result.plan, layers or [])
@@ -1132,7 +1168,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
     if comment_findings:
         _emit_diagnostics(comment_findings,
                           heading="Comments in the conventions -- "
-                                  f"{len(comment_findings)} note(s):")
+                                  f"{diagnostics.summary_line(comment_findings)}:")
         print(file=sys.stderr)
 
     try:
@@ -1157,7 +1193,23 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
     found = input_list_module.skip_finding(skipped, where=Path(input_path).name)
     if found is not None:
         skip_findings.append(found)
-        print(f"INFO {found.message}", file=sys.stderr, flush=True)
+        print(f"NOTE {found.message}", file=sys.stderr, flush=True)
+    # Header cells that are none of Atoo's columns (`Desc`, `Mic`): said once,
+    # so a column meant as `model` is seen at the first build.
+    try:
+        found = input_list_module.unread_columns_finding(
+            Path(input_path).read_text(encoding="utf-8"), where=Path(input_path).name)
+    except OSError:
+        found = None
+    if found is not None:
+        skip_findings.append(found)
+        print(f"NOTE {found.message}", file=sys.stderr, flush=True)
+    # A patch cell written short, `A20` or `SB A 3`: read as
+    # the AES50 socket it names, and said so, once, naming the rows.
+    found = input_list_module.shorthand_finding(rows, where=Path(input_path).name)
+    if found is not None:
+        skip_findings.append(found)
+        print(f"NOTE {found.message}", file=sys.stderr, flush=True)
 
     if getattr(args, "prompt_dir", None):
         os.environ["ATOO_PROMPT_DIR"] = args.prompt_dir
@@ -1200,7 +1252,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         found = _console_model_of_show(show)
         if found is not None:
             console_model, stated_in = found
-            print(f"INFO console model: {console_model}, from {stated_in} "
+            print(f"NOTE console model: {console_model}, from {stated_in} "
                   f"(meta.console_model, the desk this show was last built for) -- "
                   f"pass --console-model to build for a different WING",
                   file=sys.stderr, flush=True)
@@ -1245,7 +1297,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         previous = out_path.with_name(bundle.PLAN_PREVIOUS)
         out_path.replace(previous)
         ctx["plan_moved_aside"] = (out_path, previous)
-        print(f"INFO {bundle.PLAN} moved aside to {bundle.PLAN_PREVIOUS}: it was built from "
+        print(f"NOTE {bundle.PLAN} moved aside to {bundle.PLAN_PREVIOUS}: it was built from "
               f"what this build replaces, so it is no longer current", file=sys.stderr)
 
     # The resolved conventions (`conventions_resolve.py`, 2026-09-30):
@@ -1283,16 +1335,16 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         if effort_line:
             print(effort_line, file=sys.stderr, flush=True)
         if resolve_state is None:
-            print(f"INFO resolved conventions: off ({resolve_off}) -- the generator reads the "
+            print(f"NOTE resolved conventions: off ({resolve_off}) -- the generator reads the "
                   "raw conventions and the domain knowledge", file=sys.stderr, flush=True)
         else:
             shown = _display_resolved(resolve_state.path)
             if resolve_state.fresh:
-                print(f"INFO resolved conventions: {shown} is fresh ({resolve_state.reason}) -- "
+                print(f"NOTE resolved conventions: {shown} is fresh ({resolve_state.reason}) -- "
                       "the generator reads it in place of the conventions and the domain "
                       "knowledge", file=sys.stderr, flush=True)
             else:
-                print(f"INFO resolved conventions: {shown} is {resolve_state.state} "
+                print(f"NOTE resolved conventions: {shown} is {resolve_state.state} "
                       f"({resolve_state.reason}) -- resolving now: one extra model call, role "
                       "resolve", file=sys.stderr, flush=True)
             # The preset library the build will use, for the preset
@@ -1322,11 +1374,11 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
                     print(f"WARNING resolved conventions: {quotes} citation(s) not found in "
                           f"the texts -- {lists}", file=sys.stderr)
                 if lines:
-                    print(f"INFO resolved conventions: {lines} conventions line(s) cited by no "
+                    print(f"NOTE resolved conventions: {lines} conventions line(s) cited by no "
                           f"rule, given to the generator verbatim -- {lists}", file=sys.stderr)
                 if listed:
                     _emit_diagnostics(
-                        listed, heading=f"Resolved conventions -- {len(listed)} note(s):")
+                        listed, heading=f"Resolved conventions -- {diagnostics.summary_line(listed)}:")
                 print(file=sys.stderr)
         # The Category table (`category_table.py`, 2026-09-30): the
         # resolved file's per-category channel settings, which code writes
@@ -1335,13 +1387,13 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         # and the generator's prompt is then what it was without it.
         if resolved is not None and resolved.table is not None:
             if category_rules_off:
-                print(f"INFO category table: off ({category_rules_off}) -- the generator "
+                print(f"NOTE category table: off ({category_rules_off}) -- the generator "
                       "writes every channel's settings", file=sys.stderr, flush=True)
             else:
                 resolve_findings.extend(resolved.table.findings)
                 category_table = resolved.table.table
                 if category_table is not None:
-                    print(f"INFO category table: {len(category_table.entries)} categor"
+                    print(f"NOTE category table: {len(category_table.entries)} categor"
                           f"{'y' if len(category_table.entries) == 1 else 'ies'} in "
                           f"{resolved.name} -- code writes their "
                           f"{category_table_module.fields_named(category_table)} on every "
@@ -1358,15 +1410,15 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
             resolve_findings.extend(resolved.strips.findings)
             instructed_strips = resolved.strips.strips or None
             if instructed_strips:
-                print(f"INFO instructed strips: {len(instructed_strips)} in {resolved.name} -- "
+                print(f"NOTE instructed strips: {len(instructed_strips)} in {resolved.name} -- "
                       "code builds "
                       + ", ".join(f"{s.name} ({s.bank} {s.number if s.number else '?'})"
                                   for s in instructed_strips),
                       file=sys.stderr, flush=True)
             listed = [f for f in resolved.strips.findings
-                      if f.severity != diagnostics.Severity.INFO]
+                      if f.severity not in (diagnostics.Severity.INFO, diagnostics.Severity.NOTE)]
             if listed:
-                _emit_diagnostics(listed, heading=f"Instructed strips -- {len(listed)} note(s):")
+                _emit_diagnostics(listed, heading=f"Instructed strips -- {diagnostics.summary_line(listed)}:")
         # What code derived while expanding the model's shorter reply --
         # the sockets it counted out, the colours it applied from the
         # category map -- each an INFO (`reply_expand`), reported with
@@ -1420,7 +1472,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
                 steps = getattr(args, "intent_steps", None)
                 if steps is None:
                     steps, said = _intent_steps_default(provider)
-                    print(f"  INFO {said}", file=sys.stderr)
+                    print(f"  NOTE {said}", file=sys.stderr)
                 if steps:
                     # Three scoped calls over one cached prefix (`atoo/intent_steps.py`); what each
                     # call cost and whether it was repaired goes in the build's own log.
@@ -1432,7 +1484,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
                 else:
                     plan = intent_build.generate_plan(conventions_raw, input_csv, **intent_kwargs)
                 for line in intent_infos:
-                    print(f"  INFO {line}", file=sys.stderr)
+                    print(f"  NOTE {line}", file=sys.stderr)
             else:
                 plan = generate.generate_plan(
                     conventions_raw, input_csv, provider=provider,
@@ -1641,7 +1693,8 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
                            for f in critic_findings]
     if omissions:
         critic_findings, repairs = _omissions_after(
-            omissions, first_plan, plan, repaired, critic_findings)
+            omissions, first_plan, plan, repaired, critic_findings,
+            asked=bool(fixup is not None and fixup.get("omissions")))
         build_findings = build_findings + repairs
 
     warnings = list(plan.get("notes") or [])
@@ -1656,6 +1709,10 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
     # verification a second time just to populate it.
     plan["meta"] = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        # How this plan was made (`made_from`): every build says
+        # `built`, so Rebuild Plan on a captured show flips it, and from here
+        # a full Apply owns the whole desk.
+        "made_from": made_from_module.BUILT,
         # No `strategy` (review 2026-09-28, R14):
         # it had one value, "generate", once the compiler was retired, so
         # it said nothing. A plan built before carries it and still loads
@@ -1678,7 +1735,8 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         # Apply's pre-flight can say "input.csv changed after this plan
         # was built" (`plan_freshness`). A plan without it is "cannot
         # tell", never "stale".
-        "input_list": plan_freshness.input_list_record(input_path, bundle_dir),
+        # With its text, which `atoo save` diffs a later edit against.
+        "input_list": save_module.input_list_record(Path(input_path), bundle_dir),
         "verify_at_generation": report.verify_at_generation_status(
             verify_result=verdict,
         ),
@@ -1814,7 +1872,24 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         else:
             print(plan_json)
     else:
-        out_path.write_text(plan_json + "\n", encoding="utf-8")
+        try:
+            bundle.atomic_write(out_path, plan_json + "\n")
+        except OSError as exc:
+            # The model has been paid for and the plan is built; only the
+            # write failed (disk full, a read-only file). Say so plainly,
+            # and mark the build's log FAILED, which said DONE a moment ago.
+            reason = f"couldn't write {out_path}: {exc.strerror or exc}"
+            if ctx.get("log_path") is not None:
+                try:
+                    build_log_module.rewrite(ctx["log_path"], build_log_module.build_entry(
+                        meta=plan["meta"], build_log=getattr(ctx.get("provider"), "build_log", None) or {},
+                        status=build_log_module.FAILED, reason=reason))
+                except OSError:
+                    pass
+            print(f"ERROR: {reason} -- the plan was built but not saved, and the "
+                  f"previous {out_path.name} is as it was. Free the space or fix the "
+                  "file's permissions, then build again.", file=sys.stderr)
+            return 1
         written.append(out_path.name)
         # A partial reply saved by an earlier, failed build is evidence of
         # that failure only; once a plan is written it is out of date
@@ -1823,7 +1898,7 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
         stale_partial = _partial_path(out_path)
         if stale_partial.is_file():
             stale_partial.unlink()
-            print(f"INFO {stale_partial.name} removed: a plan was built, so the partial reply "
+            print(f"NOTE {stale_partial.name} removed: a plan was built, so the partial reply "
                   f"an earlier failed build left is out of date", file=sys.stderr)
         built = "Generated"
         print(
@@ -1957,10 +2032,10 @@ def _build(args: argparse.Namespace, written: list[str], ctx: dict | None = None
     # Findings and plan.json list each one. An ERROR or WARNING is listed.
     sheet_notes: dict[str, int] = {}
     for f in build_notes:
-        if f.code in _SHEET_NOTE_CODES and f.severity == diagnostics.Severity.INFO:
+        if f.code in _SHEET_NOTE_CODES and f.severity == diagnostics.Severity.NOTE:
             sheet_notes[_SHEET_NOTE_CODES[f.code]] = sheet_notes.get(_SHEET_NOTE_CODES[f.code], 0) + 1
     build_notes = [f for f in build_notes if not (
-        f.code in _SHEET_NOTE_CODES and f.severity == diagnostics.Severity.INFO)]
+        f.code in _SHEET_NOTE_CODES and f.severity == diagnostics.Severity.NOTE)]
     if sheet_notes:
         print("\nSheets laid on -- " + "; ".join(
             f"{sheet}: {n} change(s) and choice(s)" for sheet, n in sheet_notes.items())
@@ -2285,7 +2360,7 @@ def _resolve_preset_library(args: argparse.Namespace, plan: "dict | None" = None
         print(warning, file=sys.stderr)
     if announce:
         for info in choice.infos:
-            print(f"INFO {info}", file=sys.stderr)
+            print(f"NOTE {info}", file=sys.stderr)
     return choice.library
 
 
@@ -2354,7 +2429,7 @@ def _draft_watchlist_into_bundle(show, plan: dict, conventions: str, *, provider
     else:
         try:
             check_stopped()
-            path.write_text(_json.dumps(document, indent=2) + "\n", encoding="utf-8")
+            bundle.atomic_write(path, _json.dumps(document, indent=2) + "\n")
             if written is not None:
                 written.append(path.name)
         except OSError as exc:
@@ -2422,14 +2497,12 @@ def _load_plan_file(path: str):
     produces -- returns the parsed dict, or None after printing a
     ready-to-show error (caller returns 1). Mirrors `_load_state_file`'s
     own error-handling shape."""
+    from atoo import json_file
+
     try:
-        with open(expand_home(path), encoding="utf-8") as f:
-            return json.load(f)
-    except OSError as exc:
-        print(f"couldn't read plan file {path!r}: {exc.strerror}", file=sys.stderr)
-        return None
-    except json.JSONDecodeError as exc:
-        print(f"plan file {path!r} is not valid JSON: {exc}", file=sys.stderr)
+        return json_file.read(expand_home(path), "plan file")
+    except json_file.JsonFileError as exc:
+        print(str(exc), file=sys.stderr)
         return None
 
 
@@ -2439,6 +2512,39 @@ CONSOLE_TIMEOUT_ENV = "ATOO_CONSOLE_TIMEOUT"
 
 DEFAULT_CONSOLE_PORT = 2223
 DEFAULT_CONSOLE_TIMEOUT = 1.0
+
+
+def _port_number(text: str) -> int:
+    """A console port from the command line or the environment: a whole
+    number from 1 to 65535 (`config.PORT_RANGE`), else ValueError -- one
+    rule for the flag, `ATOO_CONSOLE_PORT` and the config file's port."""
+    from atoo.config import port_or_none
+
+    port = port_or_none(int(text))
+    if port is None:
+        raise ValueError(f"{text} is not a port from 1 to 65535")
+    return port
+
+
+def _port_arg(text: str) -> int:
+    """`--port`'s type: argparse's own one-line refusal for a bad port."""
+    try:
+        return _port_number(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a port number from 1 to 65535")
+
+
+def _listen_port_arg(text: str) -> int:
+    """`ui --port`'s type: the page's own port, 0 to 65535, where 0 asks
+    for any free one."""
+    try:
+        port = int(text)
+    except ValueError:
+        port = -1
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError(
+            f"{text!r} is not a port number from 0 (any free port) to 65535")
+    return port
 
 
 def _env_number(name: str, cast, what: str):
@@ -2474,9 +2580,9 @@ def resolve_console_defaults() -> dict:
       `--console`, and announces on stderr.
     * `ui_cmd`, which hands the result to `webui.create_app` so the Watch
       page's console field seeds from the same place `ping`, `apply`,
-      `audit` and `watch` do. `ui` has no `--console` of its
-      own -- see `_resolve_console_settings`'s second note -- so it needs
-      the values without the arg-mutating half.
+      `audit` and `watch` do. `ui --console` is stored apart
+      (`ui_console`) -- see `_resolve_console_settings`'s second note -- so
+      it needs the values without the arg-mutating half.
 
     Returns `{"address", "address_source", "port", "port_source",
     "timeout", "timeout_source"}`. `address` is None when nothing named
@@ -2498,7 +2604,7 @@ def resolve_console_defaults() -> dict:
         address, address_source = defaults["address"], f"{config_path()} [console]"
 
     port, port_source = DEFAULT_CONSOLE_PORT, None
-    env_port = _env_number(CONSOLE_PORT_ENV, int, "a port number")
+    env_port = _env_number(CONSOLE_PORT_ENV, _port_number, "a port number from 1 to 65535")
     if env_port is not None:
         port, port_source = env_port, CONSOLE_PORT_ENV
     elif defaults["port"] is not None:
@@ -2539,9 +2645,11 @@ def _resolve_console_settings(args: argparse.Namespace) -> None:
     2. **It does not touch a command that has no `--console`.** `ui`
        has a `--port`, and it is the web server's, not a console's.
        `hasattr(args, "console")` is the guard, so the resolver simply
-       does not run there. (`ui` still seeds its *page's* console field
-       from the same defaults -- it calls `resolve_console_defaults`
-       directly, which touches no args at all.)
+       does not run there; `ui --console` is stored as `ui_console` for
+       that reason, and names the page's desk only. `ui`
+       still seeds its *page's* console field from the same
+       defaults -- it calls `resolve_console_defaults` directly, which
+       touches no args at all.
 
     An explicitly-chosen offline source (`audit --state`, `watch
     --state-sequence`) suppresses address resolution entirely: those runs
@@ -2657,6 +2765,23 @@ def _open_console(args: argparse.Namespace, raw_log=None):
     return console
 
 
+def _other_desk_finding(args: argparse.Namespace, show, **kwargs):
+    """W007, or None: the desk on the line against `--serial`,
+    or, with none given, against the desks `show`'s journals were written to."""
+    from atoo import journal_stack
+    from atoo.watch import other_desk_finding
+
+    serial = getattr(args, "serial", None)
+    if serial:
+        expected, source = [{"serial": serial}], "--serial"
+    elif show is not None:
+        expected = journal_stack.desks_written(show.directory)
+        source = f"the journals of {show.directory.name}"
+    else:
+        return None
+    return other_desk_finding(_desk_of(args), expected, source, **kwargs)
+
+
 def _desk_of(args: argparse.Namespace) -> dict | None:
     """The desk this invocation is talking to, as the journal stack records
     it (`journal_stack.desk_from_identity`): the `/?` reply `_open_console`
@@ -2739,6 +2864,39 @@ def _read_progress(args: argparse.Namespace, read_kwargs: dict, *, names_known: 
     return ReadProgress(total, label="read",
                         timeout=getattr(args, "timeout", None) or DEFAULT_CONSOLE_TIMEOUT,
                         window=window_setting()[0])
+
+
+def _planned_writes(amendment, targets, console, args) -> list[dict]:
+    """What a refused change would have written, one row per address, as a
+    preview journal's rows read: `prior_value` (the desk now),
+    `intended_value` (after), `would_change`.
+
+    With a desk, the same read-only dry run a clean preview makes, with no
+    journal and no model check (the refusal has been said): every value is
+    the desk's own. Without one (`--state`), or if that read fails, the
+    after values from the planned writes alone, and no now."""
+    from atoo import amend as amend_engine
+
+    if console is not None:
+        try:
+            result = amend_engine.apply_amendment(
+                amendment, console, dry_run=True, journal_path=None, targets=targets,
+                desk=_desk_of(args), model_check=None, phases=None)
+            return [{"address": w.address, "description": w.description, "status": "dry_run",
+                     "prior_value": w.prior_value, "intended_value": w.intended_value,
+                     "would_change": w.would_change} for w in result.writes]
+        except Exception:  # noqa: BLE001 -- the rows are a courtesy; the refusal stands
+            pass
+    rows = []
+    for target in targets.to_write:
+        try:
+            after = target.compute_value(None)
+        except Exception:  # noqa: BLE001 -- a value that needs the desk's own
+            after = None
+        rows.append({"address": target.address, "description": target.description,
+                     "status": "dry_run", "prior_value": None, "intended_value": after,
+                     "would_change": True})
+    return rows
 
 
 def _phases(args: argparse.Namespace):
@@ -2852,6 +3010,11 @@ def capture_cmd(args: argparse.Namespace) -> int:
         console = _open_console(args)
         if console is None:
             return 1
+        # Say so when the desk is not the one --serial names.
+        other_desk = _other_desk_finding(
+            args, None, goes_on="The capture goes on, reading the desk on the line")
+        if other_desk is not None:
+            print(f"WARNING: {other_desk.detail}", file=sys.stderr)
         with console:
             model = getattr(args, "detected_console_model", None) or args.console_model
             if model is None:
@@ -2867,7 +3030,13 @@ def capture_cmd(args: argparse.Namespace) -> int:
     parent = Path(expand_home(args.dir)) if args.dir else (load_default_workspace()
                                                            or default_directory())
     target = capture.free_directory(parent, args.name or read.name)
-    capture.write_bundle(result, target, evidence_name=read.evidence_name, evidence=read.evidence)
+    try:
+        capture.write_bundle(result, target, evidence_name=read.evidence_name,
+                             evidence=read.evidence)
+    except OSError as exc:
+        print(f"couldn't write {target}: {exc.strerror or exc} -- nothing was left there; "
+              "the capture is all or nothing", file=sys.stderr)
+        return 1
 
     print(f"Captured {source} to {target}/")
     for line in capture.summary_lines(result):
@@ -2877,7 +3046,7 @@ def capture_cmd(args: argparse.Namespace) -> int:
         print(f"\nWhat the desk does not state, decided or left out "
               f"({len(result.notes)}):")
         for note in result.notes:
-            print(f"  [INFO] {note}")
+            print(f"  [NOTE] {note}")
     print(f"\nNothing was written to the desk. Watch it with this show:\n"
           f"  atoo watch --show {target} --console <address>")
     return 0
@@ -3046,7 +3215,7 @@ def _expand_presets_into_plan(args: argparse.Namespace, library) -> int:
     before = json.dumps(plan, sort_keys=True)
     findings = preset_expand.expand_plan(plan, library)
     if findings:
-        _emit_diagnostics(findings, heading=f"Presets -- {len(findings)} note(s):")
+        _emit_diagnostics(findings, heading=f"Presets -- {diagnostics.summary_line(findings)}:")
     out = Path(args.out) if getattr(args, "out", None) else Path(args.expand)
     carried = [c for c in plan.get("channels") or []
                if isinstance(c, dict) and preset_expand.preset_values(c)]
@@ -3059,10 +3228,17 @@ def _expand_presets_into_plan(args: argparse.Namespace, library) -> int:
               f"values{bus_words}; nothing written.")
         return 0
     try:
-        out.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        # A show's plan.json it replaces is kept as plan.previous.json, and
+        # `atoo back-out` puts it back.
+        from atoo import plan_history
+
+        changed = plan_history.write_plan(out, plan, by="this preset expansion",
+                                          ensure_ascii=True)
     except OSError as exc:
         print(f"couldn't write {out}: {exc.strerror}", file=sys.stderr)
         return 1
+    for line in changed:
+        print(line, file=sys.stderr)
     leaves = sum(len(preset_expand.preset_values(c)["leaves"]) for c in carried)
     print(f"Wrote {out}: {len(carried)} channel(s) carry preset values ({leaves} in all)"
           f"{bus_words}, resolved from {library.directory}. Nothing has been written to any console -- "
@@ -3146,6 +3322,13 @@ def audit_cmd(args: argparse.Namespace) -> int:
         finally:
             if raw_log is not None:
                 raw_log.close()
+        if state.unreachable:
+            # A reading that never reached the desk is not a
+            # clean desk -- no findings from it, and no saved state.
+            print(f"couldn't read {args.console}: {state.unreachable}. Nothing on it was "
+                  "read, so there is nothing to report; check its power and its network "
+                  "and run it again.", file=sys.stderr)
+            return 1
         if args.dump_state and not _dump_state_file(args.dump_state, state):
             return 1
 
@@ -3393,6 +3576,9 @@ def watch_cmd(args: argparse.Namespace) -> int:
 
     console = None
     stop_listening = None
+    if args.serial and args.state_sequence:
+        print("--serial is the desk's: it needs --console, not --state-sequence", file=sys.stderr)
+        return 1
     if args.state_sequence:
         paths = [p.strip() for p in args.state_sequence.split(",") if p.strip()]
         states = []
@@ -3420,6 +3606,14 @@ def watch_cmd(args: argparse.Namespace) -> int:
         console = _open_console(args, raw_log=_open_read_raw_log(args))
         if console is None:
             return 1
+        # The desk that answered, against the one expected --
+        # --serial, else the desks the show's journals were written to. A
+        # WARNING every pass (W007), never a refusal.
+        other_desk = _other_desk_finding(args, show)
+        if other_desk is not None:
+            print(f"WARNING: {other_desk.detail}", file=sys.stderr)
+            notes_before = session_notes
+            session_notes = lambda: notes_before() + [other_desk]  # noqa: E731
         # The bundle's plan widens the output sockets read to
         # every group it patches, as `audit --plan` does.
         read_kwargs = _console_read_kwargs(args, _bundle_plan_dict(show))
@@ -3673,7 +3867,7 @@ def apply_cmd(args: argparse.Namespace) -> int:
     # it reaches, so the path is chosen once the desk has answered, below.
     stack_journal = journal_path is None and args.confirm and show is not None
     if journal_path is None and args.confirm and not stack_journal:
-        # FR-X.3 -- a real apply is always journalled, whether or not the
+        # FR-X.3 -- a real apply is always journaled, whether or not the
         # caller thought to ask for one. A dry run has nothing to reverse.
         journal_path = str(Path(args.plan).with_suffix("").with_suffix(".apply-journal.json"))
 
@@ -3716,8 +3910,8 @@ def apply_cmd(args: argparse.Namespace) -> int:
             if model_check.refuses:
                 print(f"\nERROR: {model_check.message}", file=sys.stderr)
                 return 2
-            if model_check.severity == "info":
-                print(f"\nINFO: {model_check.message}", file=sys.stderr)
+            if model_check.severity in ("info", "note"):
+                print(f"\n{model_check.severity.upper()}: {model_check.message}", file=sys.stderr)
             elif model_check.severity == "warning":
                 print(f"\nWARNING: {model_check.message}", file=sys.stderr)
             # --skip-verify skips the plan's FINDINGS, never the hardware.
@@ -3821,6 +4015,10 @@ def apply_cmd(args: argparse.Namespace) -> int:
             # desk lists 48 on every AES50 port whatever is on it. Asked of
             # the desk, here, as the bays are -- only when the plan uses a port.
             devices = read_aes50_devices(console) if plan_uses_aes50(plan) else None
+            if devices:
+                from atoo import apply as apply_module
+
+                apply_module.AES50_READINGS[args.console] = devices
             beyond = box_sockets_missing(plan, devices)
             if beyond:
                 print("", file=sys.stderr)
@@ -3868,7 +4066,7 @@ def apply_cmd(args: argparse.Namespace) -> int:
 
     if journal_path and not result.dry_run:
         # This goes BEFORE the abort check on purpose: a run that
-        # died partway is journalled for what it got through, and
+        # died partway is journaled for what it got through, and
         # `undo.py`'s docstring is explicit that such a journal "is the
         # most important one to be able to reverse -- it is the one
         # nobody planned for". A stack that recorded only clean runs
@@ -3889,7 +4087,11 @@ def apply_cmd(args: argparse.Namespace) -> int:
         # since "nothing was written, this was a preview" would be a
         # misleading thing to print when the real reason nothing happened
         # is that the console dropped mid-run, not that this was a preview.
-        return 1
+        # A stop (Ctrl-C) exits 130, as a stopped build does,
+        # and either way the line says how to take back what landed.
+        if journal_path and not result.dry_run:
+            _say_how_to_undo(show, journal_path, result, args.console)
+        return 130 if result.stopped else 1
 
     if result.dry_run:
         print("\nNothing was written -- this was a preview. Re-run with --confirm to apply.")
@@ -3920,6 +4122,20 @@ def apply_cmd(args: argparse.Namespace) -> int:
                   file=sys.stderr)
         return 2
     return 0
+
+
+def _say_how_to_undo(show, journal_path: str, result, console: str) -> None:
+    """After a run that stopped partway: what landed, and the
+    command that takes it back off the desk."""
+    landed = len(result.landed)
+    if not landed:
+        print("Nothing reached the desk before it stopped.", file=sys.stderr)
+        return
+    command = (f"atoo undo --show {show.directory} --console {console} --confirm"
+               if show is not None else f"atoo undo {journal_path} --console {console} --confirm")
+    print(f"The desk holds {landed} write(s) of this run and none after them. To take them "
+          f"back off: {command} (preview it first without --confirm). Or run the apply again "
+          "to finish it: it skips every setting already at the plan's value.", file=sys.stderr)
 
 
 def _partial_path(path: Path) -> Path:
@@ -3976,7 +4192,7 @@ def _record_on_stack(show, kind: str, journal_path: str,
 
 
 def _say_pruned(show, entry) -> None:
-    """INFO when recording `entry` pruned writes that still stand on a desk
+    """NOTE when recording `entry` pruned writes that still stand on a desk
     (`journal_stack.Entry.pruned_now`): `journals/` keeps the newest five,
     so undo can no longer reach them. Said once, when it happens -- the
     refusal at the floor (`journal_stack.undo_floor`) says it again if
@@ -3987,14 +4203,15 @@ def _say_pruned(show, entry) -> None:
     if not lost:
         return
     names = "; ".join(f"{r.get('id')} ({r.get('kind')})" for r in lost)
-    print(f"  INFO {show.journals} keeps the newest {journal_stack.keep_limit()} entries: "
+    print(f"  NOTE {show.journals} keeps the newest {journal_stack.keep_limit()} entries: "
           f"{len(lost)} older write(s) still on the desk were pruned ({names}). Undo now "
           "reaches back no further than the oldest entry kept; the pruned writes stay on "
           "the desk, and a full apply of the plan replaces them.")
 
 
 def _record_change_on_stack(show, kind: str, journal_path, plan_left: dict, left_by: str,
-                            desk: dict | None = None, change: dict | None = None):
+                            desk: dict | None = None, change: dict | None = None,
+                            base: dict | None = None):
     """Record a confirmed patch or amend on the bundle's journal stack, with
     the plan it left on its desk -- and never touch plan.json.
 
@@ -4018,6 +4235,12 @@ def _record_change_on_stack(show, kind: str, journal_path, plan_left: dict, left
     from atoo import journal_stack
 
     extra = {journal_stack.DESK_PLAN_BLOCK: journal_stack.desk_plan_block(plan_left, left_by)}
+    if base is not None and change is not None:
+        # The plan the change was made from, so keeping it in the show later
+        # (`promote`) knows exactly what it changed.
+        from atoo import promote
+        extra[promote.BASE_PLAN_BLOCK] = {"note": "The plan this change was made from.",
+                                          "plan": base}
     if change is not None:
         if show is not None:
             change = {**change, "number": journal_stack.next_change_number(show.directory)}
@@ -4027,7 +4250,7 @@ def _record_change_on_stack(show, kind: str, journal_path, plan_left: dict, left
         try:
             payload = json.loads(Path(journal_path).read_text(encoding="utf-8"))
             payload[journal_stack.CHANGE_BLOCK] = change
-            Path(journal_path).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            bundle.atomic_write(journal_path, json.dumps(payload, indent=2))
         except (OSError, ValueError):
             pass
     entry = _record_on_stack(show, kind, journal_path, desk=desk, extra=extra)
@@ -4036,19 +4259,28 @@ def _record_change_on_stack(show, kind: str, journal_path, plan_left: dict, left
     return entry
 
 
-def _say_plan_json_untouched(show, plan_path, *, modified: list | None = None) -> None:
+def _say_plan_json_untouched(show, plan_path, *, modified: list | None = None,
+                             kind: str = "patch", number: "int | None" = None) -> None:
     """The one line every confirmed patch and amend ends its journal part
-    with: plan.json is the last build's, and stays so."""
+    with: plan.json is not changed by a write to a desk -- and, for a change,
+    how to put it there (`--promote`, the page's Keep this in the show)."""
     if show is None:
-        print(f"{plan_path} was not changed -- only `atoo build` writes a plan. The "
-              "journal records what this run wrote.")
+        print(f"{plan_path} was not changed -- writing to a desk never changes a plan file. "
+              "The journal records what this run wrote.")
         return
-    print(f"{bundle.PLAN} is unchanged -- only a build writes it. What is on this desk now is "
-          f"recorded in its journal entry, which the next patch or amend of this desk reads; "
-          f"a full `atoo apply --show {show.directory}` would replace it, and warns "
-          "before it does.")
+    if kind == "patch":
+        ref = str(number) if number else "<change>"
+        head = (f"{bundle.PLAN} is unchanged: Keep this in the show (`atoo patch --show "
+                f"{show.directory} --promote {ref}`) puts the change into it and the sheets. "
+                "Until then, what is on this desk")
+    else:
+        head = (f"{bundle.PLAN} is unchanged: an amend writes the desk, not the show (build the "
+                "show again to make the rebuild its plan.json). What is on this desk now")
+    print(f"{head} is recorded in its journal entry, which the next patch or amend of this "
+          f"desk reads; a full `atoo apply --show {show.directory}` would replace it, and "
+          "warns before it does.")
     if modified:
-        print(f"  INFO not written, because each would change something already running: "
+        print(f"  NOTE not written, because each would change something already running: "
               f"{', '.join(modified)}.")
 
 
@@ -4080,9 +4312,12 @@ def _undo_plan_swap(stack_bundle, source_entry, block, *, only: bool):
         return None
     plan = Path(stack_bundle) / bundle.PLAN
     if block is None:
-        if source_entry.kind in journal_stack.CHANGE_KINDS:
-            print(f"  {bundle.PLAN} left as it is: only a build writes it, and that "
-                  f"{source_entry.kind} did not.")
+        if source_entry.kind == "patch":
+            print(f"  {bundle.PLAN} left as it is: undo takes the change off the desk only. If "
+                  "it was kept in the show (`patch --promote`), plan.json and the sheets still "
+                  "have it.")
+        elif source_entry.kind in journal_stack.CHANGE_KINDS:
+            print(f"  {bundle.PLAN} left as it is: that {source_entry.kind} did not write it.")
         return None
     if only:
         print(f"WARNING: {plan} left as it is -- --only reverses part of that run, so the "
@@ -4276,7 +4511,7 @@ def _say_desk_moved(recorded: dict, desk: dict) -> None:
     """The INFO for the same desk (by serial) at a new address: the IP changing
     going from a home network to a gig network is the same desk, and
     allowed. Said, because it was inferred."""
-    print(f"  INFO this journal was written to serial {recorded.get('serial')} at "
+    print(f"  NOTE this journal was written to serial {recorded.get('serial')} at "
           f"{recorded.get('address')}; the desk on the line states the same serial at "
           f"{desk.get('address')}. The serial is the desk, so it is the same one -- its "
           "address has changed since.")
@@ -4336,13 +4571,11 @@ def undo_cmd(args: argparse.Namespace) -> int:
     from atoo import journal_stack
     from atoo import undo as undo_engine
 
-    show = None
-    if getattr(args, "show", None):
-        try:
-            show = bundle.load(args.show)
-        except bundle.BundleError as exc:
-            print(str(exc), file=sys.stderr)
-            return 1
+    try:
+        show = _open_bundle(args)
+    except bundle.BundleError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
 
     journal_file = args.journal_file
     if journal_file is None and show is None:
@@ -4384,7 +4617,7 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
             if floor is not None:
                 print(f"nothing more to undo on this desk: {show.journals} keeps only the "
                       f"newest {journal_stack.keep_limit()} entries. This desk's last write "
-                      "still journalled is", file=sys.stderr)
+                      "still journaled is", file=sys.stderr)
                 print(f"  {journal_stack.describe(newest)}", file=sys.stderr)
                 print(f"and the write beneath it was pruned ({floor.id}, {floor.kind}). "
                       "Undoing it would leave the desk holding a write no journal records, so "
@@ -4399,12 +4632,12 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
             skipped = [e for e in standing
                        if e.id > newest.id and not journal_stack.on_desk(e, link.desk)]
             if skipped:
-                print(f"  INFO {len(skipped)} newer write(s) on this stack were recorded on "
+                print(f"  NOTE {len(skipped)} newer write(s) on this stack were recorded on "
                       "a different desk, and are left alone:")
                 for entry in skipped:
                     print(f"    {journal_stack.describe(entry)}")
             if link.desk is None and any(e.desk for e in standing):
-                print("  INFO no desk was contacted (--state), so this is the newest write "
+                print("  NOTE no desk was contacted (--state), so this is the newest write "
                       "on the whole stack. A confirmed undo reverses the newest write on the "
                       "desk it reaches, which may be a different entry.")
         elif recorded:
@@ -4477,7 +4710,7 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
             recorded_on = (source_entry.desk if source_entry is not None
                            else _journal_desk(journal))
             if recorded_on is None:
-                print(f"  INFO {Path(journal_file).name} does not record which desk it was "
+                print(f"  NOTE {Path(journal_file).name} does not record which desk it was "
                       f"written to (it predates per-desk journals), so it is taken to be "
                       f"this desk's -- {journal_stack.describe_desk(desk)}. The single-desk "
                       "assumption was true when it was written.")
@@ -4606,7 +4839,7 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
         if saved_plan is not None:
             print(f"WARNING: {bundle.PLAN} left as it is -- this undo aborted partway, and "
                   "the run it was reversing is still on the stack.", file=sys.stderr)
-        return 1
+        return 130 if result.stopped else 1
     if result.dry_run and saved_plan is not None:
         print(f"\nOn --confirm, {bundle.PLAN} goes back to the plan that run replaced -- "
               "if it is still the file that run wrote.")
@@ -4621,7 +4854,7 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
         print(f"Journal of this undo: {undo_journal}")
         print("  (undoing THAT file is the redo)")
         if stack_bundle is not None:
-            # An undo is a set of writes and is journalled like any other
+            # An undo is a set of writes and is journaled like any other
             # (FR-X.3), and its journal is the only file carrying the
             # addresses this run REFUSED to touch. It is recorded, and it
             # pops the entry it reversed rather than becoming a new
@@ -4649,7 +4882,7 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
                           "restore it from.", file=sys.stderr)
                 else:
                     try:
-                        plan.write_bytes(swap[0])
+                        bundle.atomic_write(plan, swap[0])
                         print(f"  {bundle.PLAN} put back to the plan that run replaced.")
                     except OSError as exc:
                         print(f"WARNING: couldn't write {plan}: {exc.strerror}.",
@@ -4670,14 +4903,14 @@ def _undo_run(args, show, journal_file, link, journal_stack, undo_engine) -> int
         if first_time:
             addresses = ", ".join(step.address for step in first_time[:6])
             more = len(first_time) - 6
-            print(f"  INFO {len(first_time)} address(es) had no earlier value on the "
+            print(f"  NOTE {len(first_time)} address(es) had no earlier value on the "
                   f"desk (the run wrote them for the first time), so there is nothing to put "
                   f"back: {addresses}{f', and {more} more' if more > 0 else ''}. "
                   "They stay as the run left them.")
         if gone:
             addresses = ", ".join(step.address for step in gone[:6])
             more = len(gone) - 6
-            print(f"  INFO {len(gone)} address(es) existed only under the model the run set "
+            print(f"  NOTE {len(gone)} address(es) existed only under the model the run set "
                   f"and are gone with it now that the model is back: "
                   f"{addresses}{f', and {more} more' if more > 0 else ''}.")
     if result.failed or result.refused:
@@ -4813,7 +5046,7 @@ def _print_amend_preflight(preflight, what: str = "the amended plan") -> None:
               f"writes were still checked against {preflight.where}.", file=sys.stderr)
     check = preflight.model_check
     if check is not None and check.message and not check.refuses:
-        print(f"\n{'INFO' if check.severity == 'info' else 'WARNING'}: {check.message}",
+        print(f"\n{(check.severity or 'warning').upper()}: {check.message}",
               file=sys.stderr)
 
 
@@ -4882,6 +5115,29 @@ def _change_text(args: argparse.Namespace) -> "tuple[str | None, str | None]":
     return (text.strip() if text is not None else None), None
 
 
+#: A patch review's lines that its summary already says (each change was printed five
+#: times): the per-edit "moves audio" note, said once at the top, and the "the change edits" list.
+_SAID_IN_SUMMARY = re.compile(r"This is a PHYSICAL patch change on something already running|: the change edits ")
+
+
+def _print_patch_summary(amendment, targets) -> None:
+    """What a change does on the desk, before anything else: one line per object in
+    words (`amend.plain_summary`), how many addresses that is, and -- once -- that it moves audio
+    on what is already running. Everything else follows under "Details"."""
+    from atoo import amend as amend_engine
+    lines = amend_engine.plain_summary(amendment)
+    print("\nWhat this change does on the desk:")
+    for line in lines or ["nothing"]:
+        print(f"  {line}")
+    written = len(targets.to_write)
+    print(f"\n{written} address(es) will be written." if written else
+          "\nNothing will be written to the desk.")
+    live = list(dict.fromkeys(f"{e.word} {e.name!r}" for e in amendment.edits if e.moves_audio))
+    if live and written:
+        print(f"!! It moves audio on {', '.join(live)}, already running, the moment it is written: "
+              "check what is plugged in where before you arm it.")
+
+
 def patch_cmd(args: argparse.Namespace) -> int:
     """`atoo patch` -- change a desk that already has a show on it (or
     nothing yet), and move nothing else (O2; FR-2.1-FR-2.7).
@@ -4900,7 +5156,10 @@ def patch_cmd(args: argparse.Namespace) -> int:
     read the desk, work out the delta, show what will and will NOT be
     written, and -- only with `--confirm` -- write, prove, journal. A
     setup-and-rehearsal operation, not a mid-show one.
-    `plan.json` is never written: only a build does that.
+    The change itself writes the desk and its journal, never `plan.json`.
+    Keeping it in the show (Apply's Keep this in the show) writes
+    `plan.json` and the sheets, and keeps the plan it replaces as
+    `plan.previous.json`, which Back out puts back (`plan_history`).
     """
     import time
 
@@ -5034,7 +5293,7 @@ def patch_cmd(args: argparse.Namespace) -> int:
         if desk_plan is not None:
             applied = desk_plan
         for info in source_infos:
-            print(f"  INFO {info}")
+            print(f"  NOTE {info}")
     console_model = (state.console_model or getattr(args, "console_model", None)
                      or (resolve_console_model(applied) if applied else None))
     if applied is None:
@@ -5061,6 +5320,26 @@ def patch_cmd(args: argparse.Namespace) -> int:
             preset_names = library_choice.library.names()
         except (OSError, ValueError):
             preset_names = None
+    # A --confirm with no --change-set writes the change set the
+    # show's last clean preview compiled, when it was a preview of this
+    # change on this plan, desk and flags -- not a second model answer.
+    # With no such preview the change is compiled now, and that is said.
+    from_preview = None
+    if (mode == "patch" and change_set is None and args.confirm and show is not None
+            and not getattr(args, "intent_file", None)):
+        recalled = patch_engine.recall_preview(
+            show, change_text,
+            lambda cs: _patch_preview_key(args, show, change_text, cs, console_model),
+            infos=compile_infos)
+        if recalled.change_set is not None:
+            change_set, from_preview = recalled.change_set, recalled
+            compiled_by = f"the preview of {recalled.made}" if recalled.made else "the preview"
+            print(f"  NOTE writing the change set your preview compiled"
+                  f"{f' ({recalled.made})' if recalled.made else ''}, not asking the model "
+                  "again: the same change, on the same plan, desk and flags "
+                  f"({bundle.PREVIEWS}/{patch_engine.PREVIEW_FILE})")
+        else:
+            print(f"  NOTE {_no_preview_note(recalled)}")
     intent_given = None
     if mode == "patch" and change_set is None and getattr(args, "intent_file", None):
         try:
@@ -5074,7 +5353,7 @@ def patch_cmd(args: argparse.Namespace) -> int:
         conventions, conventions_name, instructions, instructions_name, conv_infos = \
             _change_conventions(args, show, applied)
         for info in conv_infos:
-            print(f"  INFO {info}")
+            print(f"  NOTE {info}")
         source_infos += conv_infos
         try:
             facts.panel_for(console_model)
@@ -5157,11 +5436,12 @@ def patch_cmd(args: argparse.Namespace) -> int:
             return 1
         model_s = None if intent_given is not None else time.monotonic() - t0
         for info in compile_infos:
-            print(f"  INFO {info}")
+            print(f"  NOTE {info}")
     elif mode == "patch":
-        compiled_by = f"--change-set {args.change_set}"
+        if from_preview is None:
+            compiled_by = f"--change-set {args.change_set}"
         for info in compile_infos:
-            print(f"  INFO {info}")
+            print(f"  NOTE {info}")
     if mode == "patch" and patch_engine.changes_nothing(change_set):
         # An instruction that compiles to nothing was not carried out: the
         # model judged it impossible and said so in its notes rather than
@@ -5201,7 +5481,7 @@ def patch_cmd(args: argparse.Namespace) -> int:
     for warning in library_choice.warnings:
         print(warning, file=sys.stderr)
     for info in library_choice.infos:
-        print(f"  INFO {info}")
+        print(f"  NOTE {info}")
     from atoo import preset_library as preset_library_module
     library_warning = preset_library_module.missing_library_warning(change_set, library_choice)
     if library_warning:
@@ -5213,7 +5493,11 @@ def patch_cmd(args: argparse.Namespace) -> int:
     try:
         occupancy = amend_engine.strip_occupancy(
             state, applied, channels=args.channels, aux=args.aux)
-        print(amend_engine.occupancy_summary(occupancy))
+        # A change's review leads with what it does; what was read
+        # off the desk to get there is its first detail.
+        occupancy_text = amend_engine.occupancy_summary(occupancy)
+        if mode != "patch":
+            print(occupancy_text)
         empty_warning = _claimed_but_empty_warning(
             amend_engine.claimed_but_empty(occupancy), bool(source_infos))
         if empty_warning:
@@ -5256,10 +5540,10 @@ def patch_cmd(args: argparse.Namespace) -> int:
                         change_text, applied, change_set, problem, infos=compile_infos,
                         **repair_with)
                 except (AIProviderError, patch_engine.ChangeError) as exc:
-                    print(f"  INFO the desk refused the first reply and asking again did not help: {exc}")
+                    print(f"  NOTE the desk refused the first reply and asking again did not help: {exc}")
                 else:
                     for info in compile_infos[-1:]:
-                        print(f"  INFO {info}")
+                        print(f"  NOTE {info}")
                     saved = patch_engine.saved_change_set(change_set, change_text)
                     change = patch_engine.change_block(change_text, change_set, None)
                     print(f"\nChange: {change['name']}")
@@ -5268,9 +5552,13 @@ def patch_cmd(args: argparse.Namespace) -> int:
             amendment = amend_engine.plan_amendment(
                 applied, amended, occupancy, allow_strips=set(args.allow_strip or []),
                 console_model=state.console_model)
+        if mode == "patch":
+            _print_patch_summary(amendment, amend_engine.amendment_targets(amendment))
+            print("\nDetails:")
+            print(occupancy_text)
         print("\n" + amendment.summary())
         live = [e for e in amendment.edits if e.moves_audio]
-        if live:
+        if live and mode != "patch":
             # A physical patch change on something already
             # running moves audio the moment it is written -- said on its own,
             # before anything else in the review, not as one note among many.
@@ -5292,8 +5580,12 @@ def patch_cmd(args: argparse.Namespace) -> int:
             for name, old, new in amendment.shifted:
                 print(f"!!   {name!r}: {old} -> {new}")
         for info in amendment.infos:
-            print(f"  INFO {info}")
+            if mode == "patch" and _SAID_IN_SUMMARY.search(info):
+                continue
+            print(f"  NOTE {info}")
         for warning in amendment.warnings:
+            if mode == "patch" and _SAID_IN_SUMMARY.search(warning):
+                continue
             # A warning that states its own level (an explicit drop of a strip
             # the desk changed) is printed as one, not as a note.
             print(warning if warning.startswith("WARNING: ") else f"  note: {warning}",
@@ -5337,7 +5629,7 @@ def patch_cmd(args: argparse.Namespace) -> int:
                 aes50_devices=aes50_devices)
             list_notes = preflight.infos + list_notes
             for info in list_notes:
-                print(f"  INFO {info}")
+                print(f"  NOTE {info}")
             _print_amend_preflight(preflight, "the changed plan" if mode == "patch"
                                    else "the amended plan")
 
@@ -5366,6 +5658,13 @@ def patch_cmd(args: argparse.Namespace) -> int:
             # to arm on -- a pre-flight refusal is a blocked review.
             review["blocked"] = True
         review["mode"] = mode
+        if mode == "patch":
+            # What the change does, one line per object, in words: the page's
+            # Edited list draws these, and its notes leave out what the lines already say.
+            review["summary"] = amend_engine.plain_summary(amendment)
+            review["edit_summary"] = amend_engine.edit_summary(amendment)
+            review["infos"] = [i for i in review["infos"] if not _SAID_IN_SUMMARY.search(i)]
+            review["warnings"] = [w for w in review["warnings"] if not _SAID_IN_SUMMARY.search(w)]
         review["timing"] = {**timing, "line": timing_line}
         # The desk as scribble strips, with what this change
         # adds, edits and returns to free marked on it.
@@ -5376,6 +5675,17 @@ def patch_cmd(args: argparse.Namespace) -> int:
                        if show is not None else None),
             "compiled_by": compiled_by, "change_set": saved,
         }
+        if mode == "patch":
+            # What keeping this change in the show compares (`promote.keeping`):
+            # the plan it is made from and the plan it leaves. The page keeps
+            # them on the server, for "Keep this in the show" from a preview.
+            review["plans"] = {"before": applied, "after": amendment.effective_plan}
+        if (mode == "patch" and preflight is not None and preflight.refuses
+                and not amendment.blocked and not targets.collisions and targets.to_write):
+            # A change the pre-flight refuses has no preview
+            # journal, and the page's tiles open Detail with what the change
+            # would have written. Its planned writes, now -> after.
+            review["planned"] = _planned_writes(amendment, targets, console, args)
         if args.review_json and not _write_review_json(args.review_json, review):
             return 1
 
@@ -5447,17 +5757,19 @@ def patch_cmd(args: argparse.Namespace) -> int:
                 show, mode, journal_path, applied,
                 f"the plan it started from (this {verb} aborted partway)",
                 desk=_desk_of(args), change=change)
-            print(f"WARNING: this {verb} aborted partway, so the desk holds only part of it. "
-                  "The journal records what landed; `atoo undo` takes that off again.",
-                  file=sys.stderr)
+            print(f"WARNING: this {verb} {'was stopped' if result.stopped else 'aborted'} "
+                  "partway, so the desk holds only part of it. The journal records what "
+                  "landed; `atoo undo` takes that off again.", file=sys.stderr)
         else:
-            _record_change_on_stack(show, mode, journal_path, amendment.effective_plan,
-                                    "the effective plan", desk=_desk_of(args), change=change)
+            entry = _record_change_on_stack(show, mode, journal_path, amendment.effective_plan,
+                                            "the effective plan", desk=_desk_of(args),
+                                            change=change, base=applied)
             _say_plan_json_untouched(show, args.plan, modified=[
                 c.where for c in amendment.changes
-                if c.kind is amend_engine.ChangeKind.MODIFIED])
+                if c.kind is amend_engine.ChangeKind.MODIFIED], kind=mode,
+                number=((getattr(entry, "change", None) or {}).get("number")))
     if result.aborted:
-        return 1
+        return 130 if result.stopped else 1
 
     moved = amend_engine.witness_changes(before, after, proof)
     if proof.read:
@@ -5476,10 +5788,23 @@ def patch_cmd(args: argparse.Namespace) -> int:
 
     if result.dry_run:
         if mode == "patch":
-            print("\nNothing was written -- this was a preview. Re-run with --confirm to write "
-                  "the change. A --confirm run compiles it again unless it is given "
-                  "--change-set: save this one with --save-change-set FILE to write exactly "
-                  "what you just reviewed.")
+            kept = None
+            if show is not None and model_s is not None:
+                kept = patch_engine.remember_preview(
+                    show, _patch_preview_key(args, show, change_text, change_set,
+                                             console_model), saved,
+                    time.strftime("%Y-%m-%d %H:%M"))
+            if kept is not None:
+                print("\nNothing was written -- this was a preview. Re-run with --confirm to "
+                      "write it: the change set this preview compiled is kept in "
+                      f"{bundle.PREVIEWS}/{patch_engine.PREVIEW_FILE}, and a --confirm of the "
+                      "same change, on the same plan, desk and flags, writes exactly it "
+                      "without asking the model again.")
+            else:
+                print("\nNothing was written -- this was a preview. Re-run with --confirm to "
+                      "write the change. A --confirm run compiles it again unless it is given "
+                      "--change-set: save this one with --save-change-set FILE to write "
+                      "exactly what you just reviewed.")
         else:
             print("\nNothing was written -- this was a preview. Re-run with --confirm to amend.")
         return 0
@@ -5511,10 +5836,9 @@ def patch_cmd(args: argparse.Namespace) -> int:
 
 def _promote_change(args: argparse.Namespace) -> int:
     """`atoo patch --show DIR --promote REF` -- keep a change in the show
-    for good (`atoo/promote.py`). Appends the
-    change's text to instructions.md and its added inputs to input.csv;
-    never plan.json. A preview unless `--confirm`. No console is contacted
-    and no model is called."""
+    for good (`atoo/promote.py`): plan.json and each sheet it touches come to
+    say what the change did; instructions.md is never written. A preview
+    unless `--confirm`. No console is contacted and no model is called."""
     from atoo import journal_stack, promote
 
     others = [flag for flag, value in (
@@ -5527,7 +5851,7 @@ def _promote_change(args: argparse.Namespace) -> int:
         return 1
     if not args.show:
         print("--promote needs --show DIR: the bundle whose journal records the change and "
-              "whose instructions.md and input.csv it goes into", file=sys.stderr)
+              "whose plan.json and sheets it goes into", file=sys.stderr)
         return 1
     try:
         show = _open_bundle(args)
@@ -5540,7 +5864,7 @@ def _promote_change(args: argparse.Namespace) -> int:
         return 1
     print(result.summary())
     for info in result.infos:
-        print(f"  INFO {info}")
+        print(f"  NOTE {info}")
     if result.already:
         return 0
     if not args.confirm:
@@ -5552,8 +5876,8 @@ def _promote_change(args: argparse.Namespace) -> int:
     except OSError as exc:
         print(f"cannot promote: {exc}", file=sys.stderr)
         return 1
-    print(f"\nWritten: {', '.join(written)}. {result.label} is in the show now: rebuild "
-          f"(`atoo build --show {args.show}`) and the next plan.json carries it.")
+    print(f"\nWritten: {', '.join(written)}. {result.label} is in the show now: plan.json "
+          "says it, and so do the sheets, so a rebuild keeps it.")
     return 0
 
 
@@ -5577,6 +5901,36 @@ def amend_cmd(args: argparse.Namespace) -> int:
     `atoo patch --amended-plan` (decision 8): scripts that
     call it keep running."""
     return patch_cmd(args)
+
+
+def _patch_preview_key(args, show, text, change_set, console_model) -> "tuple | None":
+    """`patch.preview_key` for an `atoo patch` run: the console it reads (or
+    the --state file), and what else its compile depends on -- the console
+    model and the --intent and --no-constrain switches."""
+    from atoo import patch as patch_engine
+
+    console = (f"--state {args.state}" if getattr(args, "state", None)
+               else f"{args.console}:{args.port or DEFAULT_CONSOLE_PORT}")
+    return patch_engine.preview_key(
+        show, text or "", change_set, args.allow_strip or [], console,
+        extra=(console_model, bool(getattr(args, "intent", False)),
+               bool(getattr(args, "no_constrain", False))))
+
+
+def _no_preview_note(recalled) -> str:
+    """Why a --confirm with no --change-set compiles the change now."""
+    tail = ("so the change is compiled now and written as compiled. To read it before it "
+            "is written, run it without --confirm first")
+    if recalled.why_not == "other words":
+        return f"the last preview in this show was of another change, {tail}."
+    if recalled.why_not == "stale":
+        when = f" ({recalled.made})" if recalled.made else ""
+        return (f"the last preview in this show was made{when} on another plan, desk or flags "
+                f"than this run (plan.json saved since, a write since, or another console or "
+                f"--allow-strip), {tail}.")
+    if recalled.why_not == "unreadable":
+        return f"the last preview in this show could not be read, {tail}."
+    return f"no preview of this change in this show, {tail}."
 
 
 def _timing_line(timing: dict, compiled_by: str | None, mode: str) -> str:
@@ -5620,7 +5974,7 @@ def _add_patch_common_arguments(ap: argparse.ArgumentParser, *, what: str) -> No
         help="A JSON object of address -> value (the same shape `audit --state` takes) -- "
              "work out the delta from that instead of a live console. Reviews the whole "
              f"{'change' if what == 'patch' else 'amendment'} offline; it can never write.")
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None,
                     help="Per-request timeout in seconds (default: 1.0)")
     ap.add_argument("--channels", type=int, default=40,
@@ -5705,9 +6059,10 @@ def _add_patch_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument(
         "--change-set", default=None, metavar="FILE",
         help="Use this compiled change set instead of calling the model -- one "
-             "--save-change-set wrote, or a --review-json file. How a --confirm run writes "
-             "exactly the change set a preview showed, and how a change is reviewed with no "
-             "model at all.")
+             "--save-change-set wrote, or a --review-json file. A --confirm without it "
+             "writes the change set the show's last preview of the same change compiled "
+             "(previews/patch.json); this writes a saved one whatever the last preview was, "
+             "and reviews a change with no model at all.")
     ap.add_argument(
         "--intent-file", default=None, metavar="FILE",
         help="Compile this intent (JSON) instead of calling the model: the intent a model "
@@ -5720,12 +6075,14 @@ def _add_patch_arguments(ap: argparse.ArgumentParser) -> None:
              "--change-set to write later.")
     ap.add_argument(
         "--promote", default=None, metavar="CHANGE",
-        help="Keep a change already written in the show for good: append its text to the "
-             "bundle's instructions.md, under a dated 'Promoted changes' heading, and a row "
-             "to input.csv for each input it added that the list does not have. CHANGE is its "
-             "number (3, or 'change 3'), its short name, or its journal entry. Needs --show; "
-             "no console or model. A preview unless --confirm. plan.json is not touched: "
-             "rebuild to put the change in it. A change that was undone is refused.")
+        help="Keep a change already written in the show for good: plan.json and each sheet "
+             "it touches (input.csv, busses.csv, outputs.csv, user.csv) come to say what it "
+             "did -- an input it added gets a row, one it dropped loses its row, a socket it "
+             "took off loses its row -- laid on and verified as a Save in Build's step 04 is. "
+             "A field no sheet holds (a high-pass, a fader) is kept in plan.json, said at "
+             "INFO. instructions.md is never written. CHANGE is its number (3, or 'change "
+             "3'), its short name, or its journal entry. Needs --show; no console or model. "
+             "A preview, file by file, unless --confirm. A change that was undone is refused.")
     ap.add_argument(
         "--conventions", default=None, metavar="FILE",
         help="The house conventions to compile the change with. Default: the file the show "
@@ -5813,7 +6170,7 @@ PATCH_DESCRIPTION = (
     "it back), the pre-flight verifies the result and checks every socket written\n"
     "against the desk, the review shows what will and will NOT be written, and only\n"
     "--confirm writes -- reading every unrelated address before and after to prove\n"
-    "none moved, and journalling the run with the change's text and short name.\n"
+    "none moved, and journaling the run with the change's text and short name.\n"
     "`atoo undo --show DIR` takes the newest write off again.\n"
     "\n"
     "A change may also EDIT something already running -- \"move the sax to MON3 at\n"
@@ -5837,14 +6194,17 @@ PATCH_DESCRIPTION = (
     "box on an AES50 port (A 17 on an S16) does not exist: the pre-flight REFUSES it,\n"
     "naming the box and its size.\n"
     "\n"
-    "plan.json is never touched: only a build writes it, and a full apply warns\n"
-    "before it replaces changes that are not in it. To keep a change for good,\n"
-    "--promote it: its text goes into instructions.md, the inputs it added into\n"
-    "input.csv, and the next rebuild owns them.\n"
+    "Writing a change does not touch plan.json, and a full apply warns before it\n"
+    "replaces changes that are not in it. To keep a change for good, --promote it:\n"
+    "plan.json and the sheets it touches come to say what it did, so the next apply\n"
+    "writes it and a rebuild keeps it. instructions.md is never written.\n"
     "\n"
     "Each run prints how long it took: the desk read and the model call. A preview\n"
-    "compiles the change; a --confirm run compiles it again unless given\n"
-    "--change-set, so save the one you reviewed with --save-change-set. --state FILE\n"
+    "compiles the change and keeps what it compiled in the show (previews/patch.json);\n"
+    "a --confirm of the same change, on the same plan, desk and flags, writes exactly\n"
+    "that, with no second model call. With no such preview, a --confirm compiles the\n"
+    "change itself and says so. --change-set FILE writes a change set you saved\n"
+    "(--save-change-set) whatever the last preview was. --state FILE\n"
     "reviews offline against a saved capture. Exit 2 means it ran and found\n"
     "problems: a refused change (a reference, field or value the plan cannot take),\n"
     "a channel with no free strip, a pre-flight refusal, a readback mismatch, or an\n"
@@ -5904,7 +6264,7 @@ AMEND_DESCRIPTION = (
     "checked against the desk's panel. A socket the desk does not have (LCL 20 on a\n"
     "full-size WING) is REFUSED, --skip-verify or not.\n"
     "\n"
-    "plan.json is NOT replaced: only a build writes it.\n"
+    "plan.json is NOT replaced: an amend writes the desk, not the show.\n"
     "What is on the desk is recorded in that desk's journal entry, which the next\n"
     "amend or patch of the desk compares against -- so amending again from the same\n"
     "rebuild still finds nothing to add. `atoo undo` takes the amend off again.\n"
@@ -5942,7 +6302,7 @@ def _add_apply_arguments(ap: argparse.ArgumentParser) -> None:
     # from "you typed nothing", and `_resolve_console_settings` needs to,
     # so the built-in default moved there. The help text is
     # unchanged because what a user gets is unchanged.
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None, help="Per-request timeout in seconds (default: 1.0)")
     ap.add_argument(
         "--confirm", action="store_true",
@@ -5999,7 +6359,7 @@ def _add_undo_arguments(ap: argparse.ArgumentParser) -> None:
              "JOURNAL, undo reverses the newest write recorded in that bundle.")
     _add_show_argument(ap)
     ap.add_argument("--console", default=None, help=CONSOLE_FLAG_HELP)
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None, help="Per-request timeout in seconds (default: 1.0)")
     ap.add_argument(
         "--state", default=None,
@@ -6043,7 +6403,7 @@ def _add_undo_arguments(ap: argparse.ArgumentParser) -> None:
     ap.add_argument(
         "--result-json", default=None, metavar="FILE",
         help="Write the run as JSON to FILE, for a page to draw: one row per address (the "
-             "strip, the value the journalled run wrote, the value on the desk now, the "
+             "strip, the value the journaled run wrote, the value on the desk now, the "
              "value an undo puts back, and whether it goes back, is already back, has "
              "changed since, or has no earlier value), the counts, and one word for the "
              "whole run. Written for a preview and for a confirmed run alike.")
@@ -6064,6 +6424,226 @@ def _add_compare_arguments(ap: argparse.ArgumentParser) -> None:
                     help="A .snap show file saved on the console and copied off it "
                          "(USB stick or the console's own file browser). There is no "
                          "remote save-and-download; the desk writes it, you fetch it.")
+
+
+BUILD_CHANGES_DESCRIPTION = """\
+Build the rows a Save placed or edited, and nothing else: Build's step 04
+Build Changes. A Save lays a sheet's cells onto plan.json with no model, so a
+new channel, bus, Main or Matrix is patched and named and nothing more, and an
+edited row keeps what an earlier build gave it. Each is saved, not built.
+This applies your conventions and instructions.md to those rows with one
+model call, through the same engine a typed change uses, and to nothing else.
+
+It previews first: the rows; what your conventions add to each; the spillover
+(every object outside the rows that gains a send or a member); and what
+keeping it writes. What a row's sheet states stays; a blank cell stays blank,
+and a rebuild decides it again. A change that would move or rewrite anything
+outside the rows (a DCA renumbered, a strip you did not save) is refused,
+whole, naming the way out. --confirm keeps it: the sheet cells that follow,
+then plan.json, the plan it replaces kept as plan.previous.json for
+`atoo back-out`. It never writes the desk: Apply does that afterwards.
+
+  atoo build-changes --show ~/Documents/Atoo/my-show
+  atoo build-changes --show ~/Documents/Atoo/my-show --confirm
+"""
+
+
+def _add_build_changes_arguments(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--show", metavar="DIR", required=True,
+                    help="The show bundle whose saved rows to build.")
+    ap.add_argument("--conventions", metavar="FILE",
+                    help="The house conventions to build with (default: the file the plan "
+                         "was built from, else the config default).")
+    ap.add_argument("--presets", metavar="DIR",
+                    help="The preset library a row's preset is expanded from (default: the "
+                         "plan's, else the config default).")
+    ap.add_argument("--change-set", metavar="FILE",
+                    help="Build from this compiled change set (JSON) instead of asking the "
+                         "model -- the one a preview's --review-json recorded.")
+    ap.add_argument("--review-json", metavar="FILE",
+                    help="Also write the preview as JSON, with the change set it was compiled "
+                         "to, for the page.")
+    ap.add_argument("--confirm", action="store_true",
+                    help="Keep it: write the sheet cells that follow and plan.json. Without "
+                         "it, nothing is written.")
+
+
+def build_changes_cmd(args: argparse.Namespace) -> int:
+    """`atoo build-changes --show DIR`: `build_changes`, as
+    Build's step 04 Build Changes runs it (the page starts this command)."""
+    from atoo import build_changes, conventions_ref, preset_library
+    from atoo import patch as patch_engine
+    from atoo.ai_provider import AIProviderError, provider_from_env
+
+    try:
+        show = bundle.load(args.show)
+    except bundle.BundleError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    try:
+        plan = json.loads(show.plan.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        print(f"{show.plan}: no plan to build onto ({exc}) -- build the first one with "
+              "`atoo build`", file=sys.stderr)
+        return 1
+    rows = build_changes.saved_rows(plan)
+    if not rows:
+        print("Nothing to build: no row on the sheets is saved, not built.")
+        return 1
+    print(f"Build Changes: {len(rows)} row{'s' if len(rows) != 1 else ''} saved, not built")
+    for row in rows:
+        print(f"  {row.label}  {row.sheet}: {row.says}")
+    filled = build_changes.filled_cells(show.directory, plan, rows)
+    model = resolve_console_model(plan) or "wing-full"
+    infos: list[str] = []
+    if args.change_set:
+        try:
+            change_set = json.loads(Path(args.change_set).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"--change-set {args.change_set}: {exc}", file=sys.stderr)
+            return 1
+        text = build_changes.change_words(rows, filled)
+    else:
+        conventions, conventions_name, instructions, instructions_name, infos = \
+            _change_conventions(args, show, plan)
+        for info in infos:
+            print(f"  NOTE {info}")
+        try:
+            provider = (build_changes.provider_factory() if build_changes.provider_factory
+                        else for_show(provider_from_env(), show))
+            print(f"\nCompiling the rows with "
+                  f"{getattr(provider, 'model', None) or type(provider).__name__} ...")
+            change_set, text = build_changes.compile_rows(
+                plan, rows, provider=provider, console_model=model, conventions=conventions,
+                conventions_name=conventions_name, instructions=instructions,
+                instructions_name=instructions_name, infos=infos, filled=filled)
+        except (AIProviderError, build_changes.BuildChangesError, patch_engine.ChangeError,
+                generate.PromptError) as exc:
+            print(f"the rows could not be compiled: {exc}. Nothing was written.",
+                  file=sys.stderr)
+            return 1
+    library = preset_library.resolve(args.presets, plan).library
+    result = build_changes.preview(show.directory, plan, rows, change_set, text=text,
+                                   presets=library, console_model=model)
+    print("\n" + build_changes.summary(result))
+    if args.review_json:
+        review = {**result.to_dict(), "notes": infos + result.notes,
+                  "change_set": change_set, "text": text,
+                  "plan_sha256": conventions_ref.file_sha256(show.plan)}
+        Path(args.review_json).write_text(json.dumps(review, indent=2), encoding="utf-8")
+    if result.refused:
+        return 1
+    if not args.confirm:
+        print("\nPreview only: nothing was written. --confirm keeps it.")
+        return 0
+    written, changed = build_changes.keep(show.directory, result)
+    print(f"\nKept: {', '.join(written)} written.")
+    for line in changed:
+        print(line)
+    return 0
+
+
+BACK_OUT_DESCRIPTION = """\
+Put plan.previous.json back as plan.json: the plan the last Save in Build's
+step 04, Keep this in the show, preset expansion or build replaced. One step:
+the plan it replaces is not kept, and a second back-out has nothing to
+restore and says so. The sheets are not touched: if a Save changed one, it
+now differs from the plan, and this says which.
+
+  atoo back-out --show ~/Documents/Atoo/my-show
+"""
+
+
+def _add_back_out_arguments(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--show", metavar="DIR", required=True,
+                    help="The show bundle whose plan.json to put back.")
+
+
+def back_out_cmd(args: argparse.Namespace) -> int:
+    """`atoo back-out --show DIR`: `plan_history.back_out`, as
+    Build's step 04 Back out does it."""
+    from atoo import plan_history
+
+    directory = Path(args.show).expanduser()
+    if not directory.is_dir():
+        print(f"no show bundle at {args.show}", file=sys.stderr)
+        return 1
+    result = plan_history.back_out(directory)
+    for line in result.lines:
+        print(line, file=sys.stdout if result.restored else sys.stderr)
+    return 0 if result.restored else 1
+
+
+SAVE_DESCRIPTION = """\
+Lay a show's sheets onto its plan.json, with no model: Build's step 04 Save,
+for a sheet you edited in a spreadsheet or a text editor. input.csv,
+busses.csv, outputs.csv and user.csv are laid on in that order, each that
+exists. A cell that cannot physically work on the desk is refused, naming
+it, and nothing is written. The plan it replaces is kept as
+plan.previous.json, so `atoo back-out` puts it back.
+
+The bus, outputs and user sheets are laid on whole, as a build lays them on.
+The input list is laid on by the rows that changed since the plan last took
+it in. Each sheet a Save or another sheet's change rewrites is said.
+
+  atoo save --show ~/Documents/Atoo/my-show
+  atoo save --show my-show --sheet busses.csv
+"""
+
+
+def _add_save_arguments(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--show", metavar="DIR", required=True,
+                    help="The show bundle whose sheets to lay onto its plan.json.")
+    ap.add_argument("--sheet", action="append", metavar="FILE",
+                    choices=list(save_module.FILES.values()),
+                    help="Only this sheet (input.csv, busses.csv, outputs.csv or user.csv); "
+                         "give it more than once for more. Default: every sheet the show has.")
+
+
+def save_cmd(args: argparse.Namespace) -> int:
+    """`atoo save --show DIR`: `save.save_show`, the Save Build's
+    step 04 makes, for sheets edited outside the page. Exit 2 when a cell is
+    refused (nothing is written), 1 when a file cannot be read or written."""
+    try:
+        show = _open_bundle(args)
+    except bundle.BundleError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if show is None or not show.directory.is_dir():
+        print(f"no show bundle at {args.show}", file=sys.stderr)
+        return 1
+    slots = None
+    if args.sheet:
+        slots = [slot for slot in save_module.FILES if save_module.FILES[slot] in args.sheet]
+        missing = [name for name in args.sheet if not (show.directory / name).is_file()]
+        if missing:
+            print(f"{show.directory.name} has no {', '.join(missing)} to lay on.",
+                  file=sys.stderr)
+            return 1
+
+    def load_plan():
+        return _load_plan_file(str(show.plan)) if show.plan.is_file() else None
+
+    try:
+        results = save_module.save_show(show, load_plan, slots)
+    except save_module.SaveError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    if not results:
+        print(f"{show.directory.name} has no sheet to lay on.", file=sys.stderr)
+        return 1
+    for result in results:
+        if result.refused:
+            what = save_module.FILES[result.slot]
+            print(f"Nothing was saved: {len(result.refusals)} cell(s) of {what} cannot work on "
+                  "the desk:", file=sys.stderr)
+            for refusal in result.refusals:
+                print(f"  REFUSED {refusal.text()}", file=sys.stderr)
+            continue
+        print(result.message)
+        for note in result.notes:
+            print(f"  NOTE {note}")
+    return 2 if any(r.refused for r in results) else 0
 
 
 def _add_verify_arguments(ap: argparse.ArgumentParser) -> None:
@@ -6096,7 +6676,7 @@ def _add_console_read_arguments(ap: argparse.ArgumentParser) -> None:
     # from "you typed nothing", and `_resolve_console_settings` needs to,
     # so the built-in default moved there. The help text is
     # unchanged because what a user gets is unchanged.
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None, help="Per-request timeout in seconds (default: 1.0)")
     ap.add_argument("--channels", type=int, default=40, help="Channel strips to read (default: 40, WING Compact)")
     ap.add_argument("--aux", type=int, default=8, help="Aux strips to read (default: 8, WING Compact)")
@@ -6170,7 +6750,7 @@ def _add_ping_arguments(ap: argparse.ArgumentParser) -> None:
     point of this command is that the answer is `nothing`."""
     ap.add_argument("--console", default=None, help=CONSOLE_FLAG_HELP)
     # See `_add_console_read_arguments` on why these default to None.
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None,
                     help="Per-request timeout in seconds (default: 1.0)")
 
@@ -6183,6 +6763,9 @@ def _add_capture_arguments(ap: argparse.ArgumentParser) -> None:
                          "desk. Needs --console-model: a .snap does not say which WING wrote it.")
     ap.add_argument("--console-model", choices=sorted(facts.CONSOLE_MODELS), default=None,
                     help="Which WING the --snap came from. A live desk states its own model.")
+    ap.add_argument("--serial", default=None, metavar="SERIAL",
+                    help="The serial the desk should state (`atoo ping` shows it). When the desk "
+                         "that answers states another, the capture says so and goes on.")
     ap.add_argument("--dir", default=None, metavar="DIR",
                     help="The folder to make the show in (default: your Atoo folder, "
                          "~/Documents/Atoo unless ~/.atoo.config's [workspace] says otherwise).")
@@ -6190,7 +6773,7 @@ def _add_capture_arguments(ap: argparse.ArgumentParser) -> None:
                     help="The show folder's name (default: the .snap's name, or the desk's "
                          "model and today's date). A name already taken gets -2, -3.")
     # See `_add_console_read_arguments` on why these default to None.
-    ap.add_argument("--port", type=int, default=None, help="Console OSC port (default: 2223)")
+    ap.add_argument("--port", type=_port_arg, default=None, help="Console OSC port (default: 2223)")
     ap.add_argument("--timeout", type=float, default=None,
                     help="Per-request timeout in seconds (default: 1.0)")
     ap.add_argument("--no-progress", action="store_true",
@@ -6278,6 +6861,10 @@ def _add_watch_arguments(ap: argparse.ArgumentParser) -> None:
              "demo of an operator making changes between polls, with no console attached. "
              "Try ~/Documents/Atoo/audit-demo/audit_demo_state_before.json and audit_demo_state.json, which `atoo init` copies.",
     )
+    ap.add_argument("--serial", default=None, metavar="SERIAL",
+                    help="The serial the desk should state (`atoo ping` shows it). When the desk "
+                         "that answers states another, every pass says so (W007) and Watch goes "
+                         "on. Without it, a --show's journals name the desks expected.")
     _add_console_read_arguments(ap)
     ap.add_argument(
         "--interval", type=float, default=2.0,
@@ -6335,7 +6922,7 @@ def _add_watch_arguments(ap: argparse.ArgumentParser) -> None:
         help="Say that a virtual soundcheck is under way, so channels on their alternate "
              "input (C004) and the global alternate switch (C005) are reported at INFO "
              "instead of as warnings. Every strip on its alternate is still named, and an "
-             "INFO (W003) says the switch is on. It is for this run only; the next `atoo "
+             "NOTE (W003) says the switch is on. It is for this run only; the next `atoo "
              "watch` starts with it off, and with it off a channel still on its alternate "
              "is a warning.",
     )
@@ -6585,7 +7172,7 @@ WATCH_DESCRIPTION = (
     "(CV018), a channel, bus, DCA, Main or Matrix muted that the plan leaves unmuted\n"
     "(CV017), 48V that is on where the plan has none or off where it has it (CV019), a bus that\n"
     "is mono or stereo where the plan states the other (CV020), talkback that reaches\n"
-    "some destinations but not a monitor mix the plan builds (CV021; CV022 is the INFO\n"
+    "some destinations but not a monitor mix the plan builds (CV021; CV022 is the NOTE\n"
     "naming the busses it took for monitor mixes), and an\n"
     "effect the plan inserts bypassed or changed (CV015). The plan's output\n"
     "sockets are read too. With or without a plan, so are the outputs of any AES50\n"
@@ -6700,7 +7287,7 @@ def ui_cmd(args: argparse.Namespace) -> int:
     #
     # `resolve_console_defaults()` is called DIRECTLY rather than through
     # `_resolve_console_settings`, and that is the whole point of the
-    # split: `ui` has no `--console`, and its `--port` is the web
+    # split: `ui`'s `--console` is stored as `ui_console`, and its `--port` is the web
     # server's. A resolver that mutated args here would move
     # `atoo ui` to whatever ATOO_CONSOLE_PORT said and serve the
     # page somewhere nobody was looking (tests/test_console_address.py::
@@ -6708,6 +7295,13 @@ def ui_cmd(args: argparse.Namespace) -> int:
     # all -- it hands the values to the page, which puts them in a form
     # the operator still has to look at and press Start on.
     console_defaults = resolve_console_defaults()
+    # `atoo ui --console ADDRESS`: the page opens
+    # pointed at that desk, the flag beating the variable and the config as
+    # it does for every other command. Only the address: `--port` is this
+    # server's.
+    if getattr(args, "ui_console", None):
+        console_defaults = {**console_defaults, "address": args.ui_console.strip(),
+                            "address_source": "--console"}
 
     # Build step 01's house conventions file. Quiet when there is none:
     # `atoo ui` is not `atoo build`, and a missing house file
@@ -6819,6 +7413,8 @@ def ui_cmd(args: argparse.Namespace) -> int:
     else:
         print("Console: none configured -- set one in the bundle bar (Change…) before "
               "Ping, Apply or a live Watch.")
+    if show is not None:
+        print(f"Show: {show.directory.resolve()}")
     if workspace is not None:
         print(f"Working folder: {config_value_for(workspace)}")
     elif show is None:
@@ -6865,6 +7461,7 @@ def ui_cmd(args: argparse.Namespace) -> int:
         stop_waiting.set()
         if opener is not None:
             opener.join(timeout=2)
+        _finish_desk_write(app)
     return 0
 
 
@@ -6873,6 +7470,28 @@ def ui_cmd(args: argparse.Namespace) -> int:
 #: How long `ui` waits for its own server to answer before giving up on
 #: opening a browser. Generous: a cold start on a slow laptop.
 BROWSER_WAIT_S = 30.0
+
+
+def _finish_desk_write(app) -> None:
+    """At `ui`'s exit: an apply, patch or undo still writing
+    is stopped and waited for, so it files its journal and Undo can see what
+    landed. The wait ends when the write loop next looks at Stop -- one
+    setting, or the quiet-desk check -- and a second Ctrl-C ends it at once."""
+    run = getattr(app.state, "apply_run", None)
+    if run is None or not run.running:
+        return
+    article = "A" if run.kind == "patch" else "An"
+    print(f"{article} {run.kind} is writing to the desk: stopping it, and waiting for it to "
+          "save its journal ...", file=sys.stderr, flush=True)
+    try:
+        while not run.finish_before_exit(timeout=1.0):
+            pass
+    except KeyboardInterrupt:
+        print("Not waiting: the journal it saves as it goes holds what had landed by now.",
+              file=sys.stderr)
+        return
+    print("Stopped; its journal is filed. Undo (atoo undo --show DIR) takes back what landed.",
+          file=sys.stderr)
 
 
 def _browser_host(host: str) -> str:
@@ -6959,6 +7578,9 @@ def _join_running_ui(args: argparse.Namespace, show, running: dict) -> int:
         has = running.get("bundle") or "no show"
         print(f"It has {has} open, not {show.directory}: open that one with the bundle bar's "
               f"Change…, or start a second Atoo with `--port {args.port + 1}`.")
+    if getattr(args, "ui_console", None):
+        print(f"--console {args.ui_console} was not applied to it: the running page keeps its own "
+              "console. Change it with the bundle bar's Change….")
     if not args.no_browser:
         _open_browser(url)
     return 0
@@ -7057,15 +7679,25 @@ def _add_presets_arguments(ap: argparse.ArgumentParser) -> None:
 def _add_ui_arguments(ap: argparse.ArgumentParser) -> None:
     _add_show_argument(ap)
     ap.add_argument("--host", default="127.0.0.1", help="Interface to bind (default: 127.0.0.1, loopback only). "
-                    "On a network address a second machine may Watch; opening files "
-                    "and every write from the page (apply, patch, undo, build, saving a file) "
-                    "still answer this machine only")
-    ap.add_argument("--port", type=int, default=UI_DEFAULT_PORT, help="Port to serve on (default: 8420). "
+                    "On a network address a second machine may open the Watch page, read-only, "
+                    "by this machine's IP address (a name such as laptop.local is refused); "
+                    "Watch's controls, opening files and every write from the page answer this "
+                    "machine only")
+    ap.add_argument("--port", type=_listen_port_arg, default=UI_DEFAULT_PORT, help="Port to serve on (default: 8420). "
                     "If an Atoo UI is already serving there, that one is opened instead")
     ap.add_argument(
         "--no-browser", action="store_true",
         help="Do not open the page in a browser; only print its address. By default the "
              "page opens in the default browser once the server answers")
+    ap.add_argument(
+        # Its own dest: `_resolve_console_settings` keys on `args.console`,
+        # and would take `--port` (this server's) for a console's.
+        "--console", dest="ui_console", default=None, metavar="ADDRESS",
+        help="The console's IP address or hostname: the page opens pointed at that desk, as "
+             "`--console` does for the other commands. It beats ATOO_CONSOLE and "
+             "~/.atoo.config's [console] section. Its port is still ATOO_CONSOLE_PORT's or "
+             "the config's (--port here is the web page's). The bundle bar's Change… changes "
+             "it later")
     ap.add_argument(
         "--plan", default=None,
         help="A plan.json to show at startup on Build step 04 -- the same shape "
@@ -7097,6 +7729,7 @@ UI_DESCRIPTION = (
     "  atoo ui\n"
     "  atoo ui --port 9000\n"
     "  atoo ui --show my-show\n"
+    "  atoo ui --show my-show --console 192.0.2.16\n"
     "  atoo ui --no-browser\n"
     "\n"
     "The page opens in your default browser once the server answers, and its address is\n"
@@ -7113,7 +7746,7 @@ UI_DESCRIPTION = (
     "created from the page), the console readout -- editable there with Change…, and\n"
     "nowhere else -- with a Ping button (one round trip, nothing read, safe mid-show),\n"
     "and the Findings panel: the one place findings are listed, each once -- a verdict\n"
-    "first, then one line per finding, the critic's advice apart, and every info note\n"
+    "first, then one line per finding, the critic's advice apart, and every note\n"
     "folded.\n"
     "\n"
     "Build: the three files a build reads -- one not there yet is a to-do on its tile,\n"
@@ -7198,10 +7831,11 @@ def _add_build_arguments(ap: argparse.ArgumentParser) -> None:
         "--critic", action="store_true",
         help="Run a second model pass in a separate reviewer role over the generated plan, "
              "looking for omissions first, then at the conventions text itself (every such "
-             "finding must quote your files, and is downgraded to a note when it does not). "
+             "finding must quote your files, and is marked untrusted when it does not). "
              "It reads the first plan, before the fix-up round: an omission quoting a line of "
-             "your instructions or conventions exactly goes back to the model in that round. "
-             "Its other findings are printed, never enforced -- only the deterministic "
+             "your instructions or conventions exactly goes back to the model in that round, "
+             "and is a WARNING if the plan written still does not carry it out. Its other "
+             "findings are INFO, printed and never enforced -- only the deterministic "
              "verifier gates anything.")
     ap.add_argument(
         "--intent", action="store_true",
@@ -7371,7 +8005,7 @@ APPLY_DESCRIPTION = (
     "address the plan would touch and shows you the before/after. Writing requires\n"
     "--confirm. It reads every address again before its writes and sends only\n"
     "those that differ, so the number written is the number the preview said would\n"
-    "change (unless the console moved in between); each is journalled with its prior\n"
+    "change (unless the console moved in between); each is journaled with its prior\n"
     "value so it can be reversed.\n"
     "\n"
     "Every address written is read back afterwards -- remote console writes can fail\n"
@@ -7399,14 +8033,14 @@ APPLY_DESCRIPTION = (
     "verify re-run against the desk's model. A socket the desk does not have (LCL 20 on\n"
     "a full-size WING) is REFUSED, each one named, --skip-verify or not. A desk whose\n"
     "model Atoo has never measured is applied with a WARNING, sockets checked\n"
-    "against the plan's model only, and its token journalled as desk.model_token.\n"
+    "against the plan's model only, and its token journaled as desk.model_token.\n"
     "--console-model states which model to check the plan for.\n"
     "\n"
     "THE WHOLE DESK. Every channel and aux strip the plan does not build is unpatched\n"
     "(its /in/conn/grp set to OFF, nothing else), so none listens to a socket the plan\n"
     "uses; a strip already OFF is not written. A talkback strip the plan builds on\n"
     "ch 40 or aux 8 sets Setup -> Audio's talkback assign (/cfg/talk/assign) to\n"
-    "CH40/AUX8. One INFO line says each; both are journalled, so undo reverses them.\n"
+    "CH40/AUX8. One INFO line says each; both are journaled, so undo reverses them.\n"
     "amend and patch never do either.\n"
     "\n"
     "INITIALIZED FIRST. Before the plan, a full apply puts the desk into\n"
@@ -7414,7 +8048,7 @@ APPLY_DESCRIPTION = (
     "initialized capture of the desk's model, every setting that differs -- except the\n"
     "ones the plan sets itself, and a skip-list (network, clock, expansion cards,\n"
     "meter/RTA display, monitor/solo listening). One INFO line counts it by area and\n"
-    "says how long it took; every write is journalled, so undo reverses it. A desk whose\n"
+    "says how long it took; every write is journaled, so undo reverses it. A desk whose\n"
     "model Atoo has no capture for gets a WARNING and the plan is applied without the\n"
     "reset. --no-init skips it, for a desk already initialized by hand.\n"
     "\n"
@@ -7458,8 +8092,11 @@ UNDO_DESCRIPTION = (
     "A journal file anywhere else -- <plan>.apply-journal.json, or one --journal\n"
     "wrote -- is undone by naming it, as in the third form.\n"
     "\n"
-    "A change or an amend never writes plan.json -- only a build does -- so undoing\n"
-    "one leaves it alone. An amend recorded by an older Atoo DID replace it; undoing\n"
+    "A change or an amend writes the desk, not plan.json, so undoing one leaves\n"
+    "plan.json alone. Keeping a change in the show (Apply's Keep this in the show)\n"
+    "does write plan.json, as a build or a Save in Build's step 04 does, and keeps\n"
+    "the plan it replaced as plan.previous.json: `atoo back-out --show DIR` puts\n"
+    "that back, not undo. An amend recorded by an older Atoo DID replace it; undoing\n"
     "that one puts the old plan.json back, but only while plan.json is still the file\n"
     "the amend wrote (a sha256 it recorded), and the redo re-installs it the same way.\n"
     "\n"
@@ -7497,7 +8134,7 @@ UNDO_DESCRIPTION = (
     "selector, at INFO. The journal of a dry run is refused outright rather than\n"
     "appearing to work. Reversals go out in reverse order -- except a strip's\n"
     "processing, restored selectors, then values, then switches -- are read back and\n"
-    "proved like any other write, and are journalled themselves -- so `atoo undo`\n"
+    "proved like any other write, and are journaled themselves -- so `atoo undo`\n"
     "on the undo's own journal is the redo, and there is no separate command for it.\n"
     "An undo's journal is kept (it is the only record of what the undo REFUSED to\n"
     "touch) but is never a step forward: it pops the entry it reversed rather than\n"
@@ -7643,14 +8280,14 @@ def resolve_cmd(args: argparse.Namespace) -> int:
         findings = result.findings + table.findings + strips.findings
         if findings:
             _emit_diagnostics(findings,
-                              heading=f"\nResolved conventions -- {len(findings)} "
-                                      "note(s):")
+                              heading=f"\nResolved conventions -- "
+                                      f"{diagnostics.summary_line(findings)}:")
         if not result.usable:
             return 1
-        # A missing table is a note (INFO), not a warning: the file is
+        # A missing table is a NOTE, not a warning: the file is
         # used exactly as it was before tables existed.
         warned = [f for f in result.findings + table.findings + strips.findings
-                  if f.severity != diagnostics.Severity.INFO]
+                  if f.severity not in (diagnostics.Severity.INFO, diagnostics.Severity.NOTE)]
         return 0 if state.fresh and not warned else 2
 
     try:
@@ -7662,7 +8299,7 @@ def resolve_cmd(args: argparse.Namespace) -> int:
     line = announce(["resolve"]) if announce else None
     if line:
         print(line, file=sys.stderr, flush=True)
-    print(f"INFO resolved conventions: {shown} is {state.state} ({state.reason}) -- resolving "
+    print(f"NOTE resolved conventions: {shown} is {state.state} ({state.reason}) -- resolving "
           "now: one model call, role resolve", file=sys.stderr, flush=True)
     findings: list = []
     try:
@@ -7685,10 +8322,10 @@ def resolve_cmd(args: argparse.Namespace) -> int:
                   + (f" ({names})" if names else ""), file=sys.stderr, flush=True)
     if findings:
         _emit_diagnostics(findings,
-                          heading=f"\nResolved conventions -- {len(findings)} note(s):")
+                          heading=f"\nResolved conventions -- {diagnostics.summary_line(findings)}:")
     if resolved is None:
         return 1
-    return 2 if any(f.severity != diagnostics.Severity.INFO for f in findings) else 0
+    return 2 if any(f.severity not in (diagnostics.Severity.INFO, diagnostics.Severity.NOTE) for f in findings) else 0
 
 
 def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.ArgumentParser]]:
@@ -7746,6 +8383,36 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     _add_verify_arguments(verify_ap)
     verify_ap.add_argument("-h", "--help", action="help")
     verify_ap.set_defaults(func=verify_cmd)
+
+    back_out_ap = sub.add_parser(
+        "back-out",
+        help="Put the plan the last Save, Keep or build replaced back as plan.json, "
+             "one step; the sheets are left as they are.",
+        description=BACK_OUT_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_back_out_arguments(back_out_ap)
+    back_out_ap.set_defaults(func=back_out_cmd)
+
+    build_changes_ap = sub.add_parser(
+        "build-changes",
+        help="Apply your conventions to the rows a Save placed or edited, and to nothing "
+             "else: preview, then --confirm keeps it in plan.json and the sheets.",
+        description=BUILD_CHANGES_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_build_changes_arguments(build_changes_ap)
+    build_changes_ap.set_defaults(announce_install=True, func=build_changes_cmd)
+
+    save_ap = sub.add_parser(
+        "save",
+        help="Lay the show's sheets onto its plan.json with no model, as Build's step 04 "
+             "Save does, for sheets edited outside the page.",
+        description=SAVE_DESCRIPTION,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    _add_save_arguments(save_ap)
+    save_ap.set_defaults(func=save_cmd)
 
     compare_ap = sub.add_parser(
         "compare",
@@ -7871,7 +8538,9 @@ def build_parser() -> tuple[argparse.ArgumentParser, dict[str, argparse.Argument
     resolve_ap.set_defaults(announce_install=True, func=resolve_cmd)
 
     return ap, {
-        "init": init_ap, "build": build_ap, "verify": verify_ap, "compare": compare_ap, "apply": apply_ap,
+        "init": init_ap, "build": build_ap, "verify": verify_ap, "back-out": back_out_ap,
+        "save": save_ap, "build-changes": build_changes_ap,
+        "compare": compare_ap, "apply": apply_ap,
         "patch": patch_ap, "amend": amend_ap, "undo": undo_ap, "ping": ping_ap, "audit": audit_ap,
         "capture": capture_ap,
         "watch": watch_ap,
@@ -7919,11 +8588,17 @@ def main(argv: list[str] | None = None) -> int:
         devnull = os.open(os.devnull, os.O_WRONLY)
         os.dup2(devnull, sys.stdout.fileno())
         return 1
+    except KeyboardInterrupt:
+        # Ctrl-C outside a write (a write files its own journal
+        # and returns -- `apply._journalled`) stops quietly, as `build` does.
+        print("\nInterrupted.", file=sys.stderr)
+        return 130
 
 
 #: Subcommands that neither read or write a desk nor call a model, so they
 #: print no install line. Every other subcommand sets `announce_install`.
-NO_INSTALL_LINE = frozenset({"init", "verify", "compare", "presets", "ui", "lessons"})
+NO_INSTALL_LINE = frozenset({"init", "verify", "compare", "presets", "ui", "lessons", "back-out",
+                             "save"})
 
 
 def _main(argv: list[str] | None = None) -> int:

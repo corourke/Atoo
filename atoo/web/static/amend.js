@@ -53,7 +53,7 @@
 
   const KIND_NOTE = {
     released: "Clears this strip on the desk: back on its factory input patch (or OFF -- " +
-      "the INFO below says which, and why), name, color and icon cleared on the strip " +
+      "the NOTE below says which, and why), name, color and icon cleared on the strip " +
       "AND its source socket, the processing this plan set undone, and its fader pulled to " +
       "-inf -- as an untouched strip reads -- before it is unmuted. A bus returned to free " +
       "reads as an initialized bus, and every send into it is switched off.",
@@ -72,6 +72,9 @@
       "said again.",
   };
 
+  const BLOCKING = ["renumbered", "unplaceable", "refused"];
+  const isPatch = (review) => !!review && review.mode === "patch";
+
   function text(tag, cls, value) {
     const node = document.createElement(tag);
     if (cls) node.className = cls;
@@ -89,6 +92,13 @@
   function renderStripNotes(review) {
     const notes = el("amend-strip-notes");
     notes.textContent = "";
+    // A patch shows what it changes: a strip somebody else
+    // holds that the change did not ask for is not part of it. One it asked
+    // for and was refused is a refused change, drawn with the changes.
+    if (isPatch(review)) {
+      el("amend-occupancy-summary").textContent = review.occupancy_summary || "";
+      return;
+    }
     (review.occupancy || []).forEach((strip) => {
       if (strip.state === "theirs") {
         let where;
@@ -114,16 +124,27 @@
   }
 
   function renderChanges(review) {
+    const patching = isPatch(review);
     const box = el("amend-changes");
     box.textContent = "";
     const counts = {};
     let unchanged = 0;
+    // A patch's page shows what changes and little else (the maintainer:
+    // "Things that we are not writing and not changing don't help me"): its
+    // changes in words under "Changes, old -> new", what was refused, and the
+    // count of writes. The notes go to Findings; the command's own output, with
+    // everything, is under the run log.
+    el("amend-will-title").textContent = patching ? "Changes, old \u2192 new" : "Will be written";
+    el("amend-edits-label").hidden = patching;
+    el("amend-withheld").hidden = patching;
+    el("amend-proof-line").hidden = patching;
     (review.changes || []).forEach((change) => {
       counts[change.kind] = (counts[change.kind] || 0) + 1;
       if (change.kind === "unchanged") {
         unchanged += 1;
         return;
       }
+      if (patching && !BLOCKING.includes(change.kind)) return;
       const row = document.createElement("div");
       row.className = "amend-change kind-" + change.kind;
       row.dataset.kind = change.kind;
@@ -133,7 +154,7 @@
       if (KIND_NOTE[change.kind]) row.appendChild(text("span", "amend-change-note", KIND_NOTE[change.kind]));
       box.appendChild(row);
     });
-    if (unchanged) {
+    if (unchanged && !patching) {
       box.appendChild(text("p", "panel-note", unchanged + " object(s) unchanged -- already " +
         "applied and still running, so nothing is written to them."));
     }
@@ -142,7 +163,7 @@
     // "3 added, 1 returned to free, 11 unchanged" -- the command's words.
     const headline = (review.amendment_summary || "").split("\n")[0];
     const head = el("amend-delta-headline");
-    head.textContent = headline;
+    head.textContent = patching ? "" : headline;
     head.classList.toggle("is-bad", !!review.blocked || !!(review.collisions || []).length);
 
     const infos = el("amend-infos");
@@ -152,24 +173,41 @@
     if (review.preset_warning) {
       infos.appendChild(text("li", "is-warning", "WARNING " + review.preset_warning));
     }
-    (review.infos || []).forEach((i) => infos.appendChild(text("li", "", "INFO " + i)));
-    (review.warnings || []).concat(review.targets_warnings || [])
-      .forEach((w) => infos.appendChild(text("li", "", "note: " + w)));
+    if (patching) {
+      // Each INFO and warning is a finding, once, in the Findings pane.
+      if ((review.infos || []).length || (review.warnings || []).length) {
+        infos.appendChild(text("li", "", "Notes on this change are in Findings."));
+      }
+    } else {
+      (review.infos || []).forEach((i) => infos.appendChild(text("li", "", "NOTE " + i)));
+      (review.warnings || []).concat(review.targets_warnings || [])
+        .forEach((w) => infos.appendChild(text("li", "", "note: " + w)));
+    }
 
     // Each named field a change sets on something
     // already running, old -> new -- the command's own line. A physical
     // repatch (`moves_audio`) and a phantom switch (`switches_phantom`) are
     // drawn first and in the danger colour: each acts on the desk the
     // moment it is written.
-    const isLive = (e) => !!(e.moves_audio || e.switches_phantom);
-    const edits = (review.edits || []).slice().sort((a, b) =>
-      (isLive(b) ? 1 : 0) - (isLive(a) ? 1 : 0));
+    // A patch's review says each edited object once, in words, where it goes
+    // out before and after (`edit_summary`); an amend's lists
+    // each field.
+    const isLive = (e) => !!(e.live || e.moves_audio || e.switches_phantom);
+    const edits = (patching && review.summary
+      ? review.summary
+        // a refused object is its own row above, with why
+        .filter((line) => !BLOCKING.some((kind) => line.startsWith(kind + " ")))
+        .map((line) => ({ line: line }))
+      : (review.edit_summary || review.edits || []).slice().sort((a, b) =>
+        (isLive(b) ? 1 : 0) - (isLive(a) ? 1 : 0)));
     el("amend-edits").hidden = !edits.length;
     const ed = el("amend-edits-list");
     ed.textContent = "";
-    edits.forEach((e) => ed.appendChild(text("li", isLive(e) ? "is-live" : "", e.line)));
+    // A patch's lines are plain: what each moves is in its words, and the
+    // CLI keeps the MOVES AUDIO LIVE grouping.
+    edits.forEach((e) => ed.appendChild(text("li", !patching && isLive(e) ? "is-live" : "", e.line)));
 
-    const releases = review.releases || [];
+    const releases = patching ? [] : (review.releases || []);
     el("amend-releases").hidden = !releases.length;
     const rl = el("amend-releases-list");
     rl.textContent = "";
@@ -177,7 +215,10 @@
 
     // `AmendmentTargets.summary()`'s first line: "N will be written; M
     // belonging to objects this amend does not own will NOT be."
-    el("amend-targets-line").textContent = (review.targets_summary || "").split("\n")[0];
+    const targets = (review.targets_summary || "").split("\n")[0];
+    el("amend-targets-line").textContent = !patching ? targets
+      : (review.to_write || []).length ? targets.split(";")[0].trim().replace(/\.?$/, ".")
+        : "Nothing will be written to the desk.";
 
     const withheld = review.withheld || [];
     el("amend-withheld-count").textContent = withheld.length + " address(es), " +
@@ -200,7 +241,9 @@
   function renderPreflight(review) {
     const pre = review.preflight;
     const box = el("amend-preflight");
-    box.hidden = !pre;
+    // A patch's pre-flight is shown only when it refuses: its warnings are
+    // findings.
+    box.hidden = !pre || (isPatch(review) && !pre.refusal);
     if (!pre) return;
     let line;
     if (pre.refusal) line = "REFUSED -- nothing can be written. Checked against " + pre.where + ".";
@@ -213,16 +256,22 @@
     head.classList.toggle("is-bad", !!pre.refusal);
     const refusal = el("amend-preflight-refusal");
     refusal.hidden = !pre.refusal;
-    refusal.textContent = pre.refusal || "";
+    // The command prints its errors above its refusal; this panel lists
+    // them below it.
+    refusal.textContent = (pre.refusal || "").replace(", listed above.", ", listed below.");
     const notes = el("amend-preflight-notes");
     notes.textContent = "";
     const check = pre.model_check;
     if (check && check.message) {
       notes.appendChild(text("li", "is-" + check.severity,
-        (check.severity === "info" ? "INFO " : "WARNING ") + check.message));
+        String(check.severity || "warning").toUpperCase() + " " + check.message));
     }
     const verify = pre.verify || {};
+    // A patch's warnings are findings; a refused patch's
+    // errors are listed here as well as there, so the panel
+    // the refusal points at says why.
     (verify.errors || []).forEach((e) => notes.appendChild(text("li", "is-error", e)));
+    if (isPatch(review)) return;
     (verify.warnings || []).forEach((w) => notes.appendChild(text("li", "is-warning", w)));
   }
 
@@ -414,8 +463,8 @@
         // rows): this file posts nothing and listens to nothing.
         keep.dataset.promote = entry.id;
         keep.dataset.label = entry.change_label || "this change";
-        keep.title = "Put this change's text in instructions.md and the inputs it added in " +
-          "input.csv, so the next rebuild owns them. Previews first.";
+        keep.title = "Put this change into plan.json and the sheets it touches, so the next " +
+          "apply writes it and a rebuild keeps it. Previews first, file by file.";
         stack_.appendChild(keep);
       }
       tr.appendChild(flag);

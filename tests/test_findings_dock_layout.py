@@ -230,9 +230,20 @@ def test_a_possessive_on_the_strip_is_not_cut_off_as_the_claim(client):
 
 def test_the_badge_counts_what_needs_a_look_and_the_critic_never_blocks(client):
     js = client.get("/static/shell.js").text
-    assert "const needsLook = checkRows.length + adviceRows.length;" in js
+    # The critic's INFOs are Advice but not counted as needing a look; a
+    # quoted line still not carried out, a WARNING, is.
+    assert "const adviceWarnings = advice.filter((entry) => !isInfo(entry)).length;" in js
+    assert "const needsLook = checkRows.length + adviceWarnings;" in js
     assert 'badge.textContent = String(needsLook);' in js
-    assert 'const isAdvice = (entry) => !isInfo(entry) && entry.finding.source === "critic";' in js
+    assert 'const isAdvice = (entry) => !isNote(entry) && entry.finding.source === "critic";' in js
+    # Beside the verdict, the critic's INFOs are to review and its
+    # WARNINGs to check.
+    assert "const toCheck = counts.check + counts.adviceWarnings;" in js
+    assert "const toReview = counts.review + counts.advice - counts.adviceWarnings;" in js
+    # The advice line says how its rows count, so "· 1 to check" beside
+    # "0 to check" reads.
+    assert ('": " + counts.adviceWarnings + " to check, " + adviceInfos + " to review"') in js
+    assert "[counts.advice, adviceWords]," in js
     # Blocked counts errors, never the critic's.
     assert ('errors: entries.filter((entry) => entry.finding.severity === "error"\n'
             '        && entry.finding.source !== "critic").length,') in js
@@ -251,9 +262,11 @@ def test_a_stale_plan_says_so_once_in_the_verdict(client):
 def test_build_details_are_their_own_fold(client):
     js = client.get("/static/shell.js").text
     assert "const BUILD_DETAILS = new Set(startup.build_detail_codes || []);" in js
-    assert "const details = infos.filter((entry) => BUILD_DETAILS.has(entry.finding.code));" in js
-    # Only INFOs are ever sorted into it.
-    assert "const infos = active.filter(isInfo).sort(bySeverity);" in js
+    assert "const details = notes.filter((entry) => BUILD_DETAILS.has(entry.finding.code));" in js
+    # Only NOTEs are ever sorted into it; INFOs are To review.
+    assert "const notes = active.filter(isNote);" in js
+    assert ("const review = active.filter((entry) => isInfo(entry) && !isNote(entry)"
+            " && !isAdvice(entry));") in js
 
 
 def test_reconcile_from_instructions_has_words_for_its_one_row():
@@ -266,7 +279,8 @@ def test_step_04_folds_its_repair_notes(client):
     js = client.get("/static/setup.js").text
     assert "const DETAIL_NOTE_SOURCES = new Set(startup.detail_note_sources || []);" in js
     assert "const detailNotes = allNotes.filter(isDetailNote);" in js
-    assert 'id="plan-notes-details"' in js
+    # (the repair note inside the Details fold, on the page:
+    # test_build_output_dom.py)
 
 
 def test_the_page_starts_dark_unless_this_browser_chose_otherwise(client):
@@ -299,7 +313,10 @@ def test_each_section_counts_the_rows_it_draws(client):
     for count_id, rows in (("dock-check-count", "checkRows"), ("dock-advice-count", "adviceRows"),
                            ("dock-info-count", "choiceRows"), ("dock-details-count", "detailRows")):
         assert f'setText("{count_id}", String({rows}.length));' in js
-    assert "check: checkRows.length, advice: adviceRows.length, choices: choiceRows.length," in js
+    assert ("check: checkRows.length, advice: adviceRows.length, adviceWarnings,\n"
+            "      review: reviewRows.length,\n      choices: choiceRows.length,") in js
+    assert 'fill(el("dock-review-list"), reviewRows, false);' in js
+    assert 'setText("dock-review-count", String(reviewRows.length));' in js
     # The old counts, one per finding, are gone.
     for stale in ('String(check.length)', 'String(choices.length)', 'String(details.length)',
                   'String(advice.length)', 'choices: choices.length'):

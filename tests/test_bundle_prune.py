@@ -348,7 +348,7 @@ def test_a_prune_that_limits_undo_says_so_at_info(tmp_path, capsys):
     assert capsys.readouterr().out == ""
     cli._say_pruned(show, loud)
     out = capsys.readouterr().out
-    assert "INFO" in out and "were pruned" in out and "Undo now reaches back" in out
+    assert "NOTE" in out and "were pruned" in out and "Undo now reaches back" in out
 
 
 def test_a_redo_of_an_undo_whose_target_was_pruned_is_refused(tmp_path, monkeypatch, capsys):

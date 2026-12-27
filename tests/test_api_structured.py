@@ -251,7 +251,7 @@ def test_a_400_about_the_schema_is_asked_again_without_it_and_said(host, capsys,
     assert "response_format" in first and "response_format" not in second
     assert strict_schema.WIRE_NOTE not in second["messages"][0]["content"]
     err = capsys.readouterr().err
-    assert "INFO the host at" in err and "refused `response_format`" in err
+    assert "NOTE the host at" in err and "refused `response_format`" in err
 
 
 def test_another_400_is_not_retried(host):
@@ -261,9 +261,16 @@ def test_another_400_is_not_retried(host):
     assert len(h.requests) == 1
 
 
-def test_a_500_is_not_retried(host):
-    h = host((500, "boom"))
+def test_a_500_is_asked_once_more_and_no_more(host):
+    h = host((500, "boom"), (500, "boom"))
     with pytest.raises(AIProviderError, match="HTTP 500"):
+        _compile(h.provider())
+    assert len(h.requests) == 2
+
+
+def test_a_400_that_names_no_field_is_not_retried(host):
+    h = host((400, "bad request"))
+    with pytest.raises(AIProviderError, match="HTTP 400"):
         _compile(h.provider())
     assert len(h.requests) == 1
 

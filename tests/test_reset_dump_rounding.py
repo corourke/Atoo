@@ -49,7 +49,7 @@ def _preview(model, window=8, **kw):
 @pytest.mark.parametrize("model", CAPTURED)
 def test_the_reset_line_says_what_was_read_exactly(model):
     result, _ = _preview(model)
-    [line] = [w for w in result.warnings if w.startswith("INFO reset to initialized")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE reset to initialized")]
     assert "read exactly for the journal" in line
 
 

@@ -35,11 +35,11 @@ def test_window_notice_is_the_cli_line(environ, expected):
 
 def test_window_note_is_an_info_session_note():
     note = window_note({"ATOO_CONSOLE_WINDOW": "2"})
-    assert note.severity is Severity.INFO and note.rule_id == WINDOW_NOTE_CODE
+    assert note.severity is Severity.NOTE and note.rule_id == WINDOW_NOTE_CODE
     assert note.group == "Console window" and note.summary == "2, from ATOO_CONSOLE_WINDOW"
     assert note.detail == "Using console window 2 from ATOO_CONSOLE_WINDOW."
     rejected = window_note({"ATOO_CONSOLE_WINDOW": "many"})
-    assert rejected.severity is Severity.INFO          # a warning would read "not watched"
+    assert rejected.severity is Severity.NOTE          # a warning would read "not watched"
     assert rejected.summary == "8 (ATOO_CONSOLE_WINDOW not taken as set)"
     assert window_note({}) is None
 
@@ -70,7 +70,7 @@ def test_a_watch_from_the_page_carries_the_window_note(monkeypatch):
     monkeypatch.setenv("ATOO_CONSOLE_WINDOW", "3")
     notes = [n for n in _first_event(monkeypatch)["notes"] if n["rule_id"] == WINDOW_NOTE_CODE]
     assert len(notes) == 1
-    assert notes[0]["severity"] == "info" and notes[0]["group"] == "Console window"
+    assert notes[0]["severity"] == "note" and notes[0]["group"] == "Console window"
     assert notes[0]["detail"] == "Using console window 3 from ATOO_CONSOLE_WINDOW."
 
 

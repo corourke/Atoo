@@ -515,14 +515,14 @@ def _seed_all(plan: dict) -> dict:
             if dest["type"] == "main":
                 state[f"/bus/{entry['index']}/main/{dest.get('index', 1)}/on"] = (0, "i")
             if dest["type"] == "dedicated_output":
-                sockets = dest.get("sockets") or ([dest["socket"]] if dest.get("socket") else [])
+                sockets = dest.get("patches") or ([dest["patch"]] if dest.get("patch") else [])
                 for socket in sockets:
                     for sock in socket["sockets"]:
                         grp = socket["group"]
                         state[f"/io/out/{grp}/{sock}/grp"] = ("OFF", "s")
                         state[f"/io/out/{grp}/{sock}/in"] = (-1, "i")
     for name, entry in plan.get("outputs", {}).items():
-        sockets = entry.get("sockets") or ([entry["socket"]] if entry.get("socket") else [])
+        sockets = entry.get("patches") or ([entry["patch"]] if entry.get("patch") else [])
         for socket in sockets:
             for sock in socket["sockets"]:
                 state[f"/io/out/{socket['group']}/{sock}/grp"] = ("OFF", "s")
@@ -978,8 +978,8 @@ def test_bus_routes_to_main_and_a_dedicated_output_at_once(plan):
     tampered["busses"]["Drums"]["destinations"] = [
         {"type": "main", "index": 1},
         {"type": "dedicated_output", "label": "IEM tap",
-         "socket": {"group": "LCL", "sockets": [21]},
-         "sockets": [{"group": "LCL", "sockets": [21]}]},
+         "patch": {"group": "LCL", "sockets": [21]},
+         "patches": [{"group": "LCL", "sockets": [21]}]},
     ]
     console = FakeConsole(state=_seed_all(tampered))
     apply_plan(tampered, console, dry_run=False)
@@ -997,8 +997,8 @@ def test_bus_dedicated_output_fans_out_to_several_sockets_at_once(plan):
     drums_idx = tampered["busses"]["Drums"]["index"]
     tampered["busses"]["Drums"]["destinations"] = [{
         "type": "dedicated_output", "label": "Multi tap",
-        "socket": {"group": "LCL", "sockets": [21]},
-        "sockets": [{"group": "LCL", "sockets": [21]}, {"group": "A", "sockets": [3]}],
+        "patch": {"group": "LCL", "sockets": [21]},
+        "patches": [{"group": "LCL", "sockets": [21]}, {"group": "A", "sockets": [3]}],
     }]
     console = FakeConsole(state=_seed_all(tampered))
     apply_plan(tampered, console, dry_run=False)
@@ -1241,7 +1241,7 @@ def matrix_with_socket_plan():
         "busses": {},
         "outputs": {
             "Matrix": {
-                "socket": {"group": "A", "sockets": [9]},
+                "patch": {"group": "A", "sockets": [9]},
                 "description": "fed from Main, routed to AES50-A output 9",
                 "provenance": "Output: Matrix",
             }
@@ -1496,7 +1496,7 @@ def test_after_an_apply_a_dry_run_finds_the_mains_already_right(host_plan):
 
 
 def test_undo_puts_main_1_back_on(plan, tmp_path):
-    """The OFF writes are journalled like every other write, and undo
+    """The OFF writes are journaled like every other write, and undo
     reverses them: the factory Main 1 route comes back."""
     from atoo.undo import load_journal, undo_from_journal
     console = FakeConsole(state=_with_factory_mains(plan))
@@ -1943,11 +1943,13 @@ def test_apply_plan_aborts_when_the_readback_after_a_write_hits_a_socket_error(p
     result = apply_plan(plan, console, dry_run=False)
     assert result.aborted is True
     assert "No route to host" in result.abort_reason
-    # The write was actually sent before the connection died on readback --
-    # but with no confirmed outcome, so it must not appear in the journal
-    # as if it were verified one way or the other.
+    # The write was actually sent before the connection died on readback,
+    # with no confirmed outcome: it is journaled as `unreadable` -- what
+    # that status is for -- so Undo looks at it, rather than left out as if
+    # it had never gone out (it used to be dropped).
     assert ("/ch/1", "name=Kick") in console.set_node_calls
-    assert not any(w.address == "/ch/1/name" for w in result.writes)
+    [sent] = [w for w in result.writes if w.address == "/ch/1/name"]
+    assert sent.status == "unreadable" and sent.method == "node" and sent.readback_value is None
 
 
 def test_apply_result_summary_leads_with_the_abort_reason_not_buried_in_noise():
@@ -2224,7 +2226,7 @@ def test_an_aux_strip_has_no_presend_eq_node(aux_plan):
 # 2026-09-22, the maintainer's A3 run: the plan asked for Q=1.4 on /ch/1/eq/1q
 # against a prior of 0.998. The float comparison's absolute floor was 0.5,
 # |1.4 - 0.998| = 0.402, so `apply` decided the desk was already correct,
-# SKIPPED THE WRITE, and journalled it `skipped_no_change`. Band 4's Q=1.2
+# SKIPPED THE WRITE, and journaled it `skipped_no_change`. Band 4's Q=1.2
 # went the same way. Two stated values never left the laptop and the
 # journal said everything was fine.
 #
@@ -2303,7 +2305,7 @@ def test_a_value_the_console_reports_late_is_confirmed_without_reading_again(pla
 
     record = next(w for w in result.writes if w.address == address)
     assert record.status == "match", (
-        f"a value the console reported late was journalled {record.status!r} -- "
+        f"a value the console reported late was journaled {record.status!r} -- "
         "this is the false mismatch #144 is about")
     assert record.readback_value == "#D3,#M1"
     assert record.readback_source == "late_reply"
@@ -2478,7 +2480,7 @@ def test_a_datagram_drained_by_the_re_read_itself_is_still_consulted():
 
 
 def test_losing_the_connection_during_the_re_check_leaves_the_verdict_standing(plan):
-    """The writes are done and journalled by then, so there is nothing
+    """The writes are done and journaled by then, so there is nothing
     left to abort -- but a re-check that could not run must not pass for
     one that ran and agreed. The mismatch stands and the run says why."""
     address = "/ch/7/tags"
@@ -2798,7 +2800,7 @@ def test_the_measured_palette_has_all_eighteen():
     assert colour_index("TURQUOISE") == 4, "matching is forgiving about case"
 
 
-# sixpiece's apply of 2026-09-29 journalled 31 MISMATCHes that were not:
+# sixpiece's apply of 2026-09-29 journaled 31 MISMATCHes that were not:
 # 21 `in/set/dly` writes of 0.0 the desk holds as its floor, 0.1, and 10
 # release times read back at the nearest step, 2.4-2.8% away.
 @pytest.mark.parametrize("address, a, b, equal", [
@@ -2893,7 +2895,7 @@ def test_a_stepped_preamp_gain_is_a_match_and_says_it_was_snapped():
     assert {w.status for w in rows.values()} == {"match"}
     assert rows["/io/in/A/1/g"].readback_value == 20.5
     [note] = [w for w in result.warnings if "preamp gain(s) snapped" in w]
-    assert note.startswith("INFO 2 preamp gain(s) snapped to the nearest step")
+    assert note.startswith("NOTE 2 preamp gain(s) snapped to the nearest step")
     assert "A 1: 20 dB asked, 20.5 dB held" in note
 
 

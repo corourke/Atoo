@@ -92,11 +92,11 @@ def _set_bus_socket(p, bus_name, group, sockets):
     # anything on a compiled oracle plan, since the compiler always
     # populates both. Keep every mirror of the same socket in sync.
     bus = p["busses"][bus_name]
-    bus["destination"]["socket"].update(group=group, sockets=sockets)
+    bus["destination"]["patch"].update(group=group, sockets=sockets)
     for dest in bus.get("destinations") or []:
         if dest.get("type") == "dedicated_output":
-            dest["socket"].update(group=group, sockets=sockets)
-            for s in dest.get("sockets") or []:
+            dest["patch"].update(group=group, sockets=sockets)
+            for s in dest.get("patches") or []:
                 s.update(group=group, sockets=sockets)
 
 
@@ -212,11 +212,11 @@ def test_output_no_socket_is_not_raised_when_reached_via_a_matrix(oracle, rows):
     oracle's own sockets (Main has one, Matrix doesn't -- the reverse
     shape, still correctly a finding below) to that exact case."""
     def swap(p):
-        main_socket = p["outputs"]["Main"]["socket"]
-        p["outputs"]["Matrix"]["socket"] = main_socket
-        p["outputs"]["Matrix"]["sockets"] = [main_socket]
-        p["outputs"]["Main"]["socket"] = None
-        p["outputs"]["Main"]["sockets"] = []
+        main_socket = p["outputs"]["Main"]["patch"]
+        p["outputs"]["Matrix"]["patch"] = main_socket
+        p["outputs"]["Matrix"]["patches"] = [main_socket]
+        p["outputs"]["Main"]["patch"] = None
+        p["outputs"]["Main"]["patches"] = []
 
     result = verify_plan(mutate(oracle, swap), rows)
     assert "output.no-patch" not in codes(result)
@@ -227,12 +227,12 @@ def test_output_no_socket_still_fires_when_the_matrix_doesnt_reach_this_main(ora
     Matrix is actually fed_by -- a Matrix reachable from a different Main
     index (or not a Matrix at all) must not paper over a real gap."""
     def swap_and_misdirect(p):
-        main_socket = p["outputs"]["Main"]["socket"]
-        p["outputs"]["Matrix"]["socket"] = main_socket
-        p["outputs"]["Matrix"]["sockets"] = [main_socket]
+        main_socket = p["outputs"]["Main"]["patch"]
+        p["outputs"]["Matrix"]["patch"] = main_socket
+        p["outputs"]["Matrix"]["patches"] = [main_socket]
         p["outputs"]["Matrix"]["fed_by"] = {"type": "main", "index": 99}
-        p["outputs"]["Main"]["socket"] = None
-        p["outputs"]["Main"]["sockets"] = []
+        p["outputs"]["Main"]["patch"] = None
+        p["outputs"]["Main"]["patches"] = []
 
     result = verify_plan(mutate(oracle, swap_and_misdirect), rows)
     assert "output.no-patch" in codes(result)
@@ -327,7 +327,7 @@ def test_a_bus_routing_to_main_and_a_dedicated_output_is_not_flagged(oracle, row
     plan = mutate(oracle, lambda p: _set_bus_destination_list(p, "Monitor 1", [
         {"type": "main", "index": 1},
         {"type": "dedicated_output", "label": "IEM tap",
-         "socket": {"group": "LCL", "sockets": [21]}, "sockets": [{"group": "LCL", "sockets": [21]}]},
+         "patch": {"group": "LCL", "sockets": [21]}, "patches": [{"group": "LCL", "sockets": [21]}]},
     ]))
     result = verify_plan(plan, rows)
     assert not any(f.code in ("bus.no-destination", "bus.unresolved-destination") for f in result.findings)
@@ -337,7 +337,7 @@ def test_one_bad_destination_among_several_is_still_caught(oracle, rows):
     plan = mutate(oracle, lambda p: _set_bus_destination_list(p, "Monitor 1", [
         {"type": "main", "index": 1},
         {"type": "dedicated_output", "label": "Bad tap",
-         "socket": {"group": "LCL", "sockets": [41]}, "sockets": [{"group": "LCL", "sockets": [41]}]},
+         "patch": {"group": "LCL", "sockets": [41]}, "patches": [{"group": "LCL", "sockets": [41]}]},
     ]))
     result = verify_plan(plan, rows)
     assert "output.socket-out-of-range" in codes(result)
@@ -345,8 +345,8 @@ def test_one_bad_destination_among_several_is_still_caught(oracle, rows):
 
 def test_an_output_fanning_out_to_several_sockets_all_get_checked(oracle, rows):
     plan = mutate(oracle, lambda p: p["outputs"]["Matrix"].update(
-        socket={"group": "USB", "sockets": [45]},
-        sockets=[{"group": "USB", "sockets": [45]}, {"group": "LCL", "sockets": [41]}],
+        patch={"group": "USB", "sockets": [45]},
+        patches=[{"group": "USB", "sockets": [45]}, {"group": "LCL", "sockets": [41]}],
     ))
     result = verify_plan(plan, rows)
     assert "output.socket-out-of-range" in codes(result)
@@ -370,7 +370,7 @@ def test_a_dedicated_output_with_unstated_bus_width_is_decided_not_blocked(oracl
     result = verify_plan(plan, rows)
     assert "bus.unstated-width-for-dedicated-output" not in codes(result)
     [note] = _width_notes(result, "Monitor 1")
-    assert note.severity == "info"
+    assert note.severity == "note"
     assert "width set to mono" in note.message
     assert "fallback" in note.message and "single socket" in note.message
     # verify decides on a copy; the plan it was handed is not rewritten.
@@ -431,7 +431,7 @@ def test_a_null_send_mode_is_decided_with_a_note_not_refused(oracle, rows):
     assert "schema" not in codes(result)
     notes = [f for f in result.findings
              if f.code == "inferred.send-mode" and f.where == f"busses[{bus}]"]
-    assert notes and notes[0].severity == "info"
+    assert notes and notes[0].severity == "note"
     assert plan["channels"][0]["name"] in notes[0].message
 
 
@@ -475,7 +475,7 @@ def test_warnings_alone_do_not_block(oracle, rows):
     otherwise every warning becomes a stop and operators learn to ignore
     the whole report."""
     plan = mutate(oracle, lambda p: p["outputs"]["Matrix"].__setitem__(
-        "socket", {"group": "USB", "sockets": [45]}))          # clears the one real error
+        "patch", {"group": "USB", "sockets": [45]}))           # clears the one real error
     orphan = plan["channels"].pop()["source"]["input"]          # leaves a warning-only finding
     plan["unassigned_inputs"] = [orphan]
 
@@ -802,7 +802,7 @@ def test_a_retired_colour_name_resolves_and_says_which_desk_colour_it_became(ora
     hits = [f for f in result.findings if f.code == "strip.colour-alias"]
     assert len(hits) == 1, "one INFO per retired name, not one per strip"
     hit = hits[0]
-    assert hit.severity == Severity.INFO
+    assert hit.severity == Severity.NOTE
     assert f"'{word}' is the desk's {desk} ({index})" in hit.message
     assert plan["channels"][0]["name"] in hit.message and plan["channels"][1]["name"] in hit.message
 
@@ -928,11 +928,38 @@ def test_a_plan_with_no_expansion_bay_patch_says_nothing_about_bays(oracle, rows
 
 @pytest.mark.parametrize("group", ["CRD", "MOD"])
 def test_a_patch_from_an_expansion_bay_is_reported_as_unchecked(oracle, rows, group):
+    """With no reading of the desk it is a question for the apply preview,
+    said at INFO, never a refusal."""
     result = verify_plan(_patched_from(oracle, group), rows)
     hit = next(f for f in result.findings if f.code == BAY_NOT_CHECKED)
-    assert hit.severity == SEVERITY_WARNING, "an offline warning, never a refusal"
+    assert hit.severity == Severity.NOTE
     assert group in hit.message
     assert hit.issue == 115
+
+
+def _with_fitted(plan, **bays):
+    def mutate_it(p):
+        p.setdefault("meta", {})["fitted_bays"] = bays
+    return mutate(plan, mutate_it)
+
+
+def test_a_captured_reading_of_a_card_in_the_bay_says_nothing(oracle, rows):
+    """A capture's reading of the bay is a measurement: the card is there, so
+    there is nothing to check."""
+    plan = _with_fitted(_patched_from(oracle, "CRD"), CRD="WLIVE", MOD="NONE")
+    found = codes(verify_plan(plan, rows))
+    assert BAY_NOT_CHECKED not in found and "patch.expansion-bay-empty" not in found
+
+
+def test_a_captured_reading_of_an_empty_bay_is_a_specific_warning(oracle, rows):
+    plan = _with_fitted(_patched_from(oracle, "MOD"), CRD="WLIVE", MOD="NONE")
+    hit = next(f for f in verify_plan(plan, rows).findings
+               if f.code == "patch.expansion-bay-empty")
+    assert hit.severity == SEVERITY_WARNING
+    assert hit.message == ("this plan uses the MOD bay (AoIP module: Dante/WSG) 1 time(s), and "
+                           "the desk it was captured from read nothing in it (NONE): those "
+                           "channels and outputs would be silent")
+    assert BAY_NOT_CHECKED not in codes(verify_plan(plan, rows))
 
 
 def test_the_bay_warning_says_where_the_check_actually_happens(oracle, rows):
@@ -963,8 +990,8 @@ def test_an_output_routed_into_an_expansion_bay_counts_too(oracle, rows):
     bay with no card in it is a mix going nowhere, and the desk accepts
     that write just as happily as it accepts the input patch."""
     def main_to_crd(p):
-        p["outputs"]["Main"]["socket"] = {"group": "CRD", "sockets": [1]}
-        p["outputs"]["Main"]["sockets"] = [{"group": "CRD", "sockets": [1]}]
+        p["outputs"]["Main"]["patch"] = {"group": "CRD", "sockets": [1]}
+        p["outputs"]["Main"]["patches"] = [{"group": "CRD", "sockets": [1]}]
     result = verify_plan(mutate(oracle, main_to_crd), rows)
     assert BAY_NOT_CHECKED in codes(result)
 
@@ -1015,7 +1042,7 @@ def _usr_plan(sockets, user_sources, *, stereo=True):
         }],
         "dcas": {}, "mute_groups": {}, "busses": {},
         "outputs": {"Main": {"kind": "main", "index": 1,
-                             "socket": {"group": "LCL", "sockets": [1, 2]}}},
+                             "patch": {"group": "LCL", "sockets": [1, 2]}}},
         "user_sources": user_sources,
         # An unstated console model is a hard error, and the socket
         # bounds these tests are about cannot be checked without one.
@@ -1377,7 +1404,7 @@ COLLISION = "output.socket-collision"
 def _mono_wedge(name: str, index: int, socket: int) -> dict:
     """A mono wedge send on one dedicated LCL output."""
     return {"destination": {"type": "dedicated_output", "label": name,
-                            "socket": {"group": "LCL", "sockets": [socket], "stated": True}},
+                            "patch": {"group": "LCL", "sockets": [socket], "stated": True}},
             "fader": {"fader_db": -144, "muted": None},
             "dca": [], "mute_group": [],
             "description": f"Wedge send {name}.", "provenance": "",
@@ -1388,7 +1415,7 @@ def _stereo_iem(name: str, index: int, sockets: list[int]) -> dict:
     """A stereo IEM bus on a dedicated output, shaped exactly as the
     compiler emits one (the own reproduction)."""
     return {"destination": {"type": "dedicated_output", "label": name,
-                            "socket": {"group": "LCL", "sockets": sockets, "stated": True}},
+                            "patch": {"group": "LCL", "sockets": sockets, "stated": True}},
             "fader": {"fader_db": -144, "muted": None},
             "dca": [], "mute_group": [],
             "description": f"Stereo IEM send {name}.",
@@ -1434,7 +1461,7 @@ def collided():
         },
         "outputs": {"Matrix 1": {
             "kind": "matrix", "index": 1,
-            "sockets": [{"group": "LCL", "sockets": [7, 8], "stated": True}],
+            "patches": [{"group": "LCL", "sockets": [7, 8], "stated": True}],
             "description": "", "provenance": "",
         }},
         "dcas": {}, "mute_groups": {},
@@ -1492,8 +1519,8 @@ def test_an_outputs_entry_colliding_with_another_outputs_entry(oracle, rows):
     """Both claimants on the `outputs` side, with no bus involved -- the
     case a busses-only check would pass."""
     plan = copy.deepcopy(oracle)
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [47, 48]}
-    plan["outputs"]["Matrix"]["sockets"] = [{"group": "USB", "sockets": [47, 48]}]
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [47, 48]}
+    plan["outputs"]["Matrix"]["patches"] = [{"group": "USB", "sockets": [47, 48]}]
     hit = next(f for f in verify_plan(plan, rows).findings if f.code == COLLISION)
     assert "outputs[Main]" in hit.message and "outputs[Matrix]" in hit.message
     assert hit.severity == SEVERITY_ERROR
@@ -1507,3 +1534,77 @@ def test_a_shared_physical_input_is_still_not_an_error(oracle):
     assert COLLISION not in codes(result)
     hit = next(f for f in result.findings if f.code == SHARED)
     assert hit.severity == SEVERITY_WARNING
+
+
+# --- a hand-edited plan.json: each malformed part is reported by its own
+# code, and verify never raises (codes no test reached) --------
+
+def _first_channel(p):
+    return p["channels"][0]
+
+
+def _first_output(p):
+    return p["outputs"][next(iter(p["outputs"]))]
+
+
+def _stereo_alt_patch_of_one_socket(p):
+    ch = _first_channel(p)
+    ch.setdefault("source", {})["stereo"] = True
+    ch["patch"] = {"group": "LCL", "sockets": [1, 2]}
+    ch["alt_patch"] = {"group": "LCL", "sockets": [3]}
+
+
+def _output_on_an_unknown_group(p):
+    _first_output(p)["patch"] = {"group": "ZZZ", "sockets": [1]}
+    _first_output(p).pop("patches", None)
+
+
+def _dedicated_output_with_no_socket(p):
+    _set_bus_destination_list(p, "Monitor 1", [{"type": "dedicated_output", "label": "IEM"}])
+
+
+def _unassigned_input_not_on_the_list(p):
+    p["unassigned_inputs"] = [{"input": "Theremin", "reason": "not tonight"}]
+
+
+@pytest.mark.parametrize("code,fn", [
+    ("channel.not-an-object", lambda p: p["channels"].append("Kick")),
+    ("channel.missing-field", lambda p: _first_channel(p).pop("name")),
+    ("patch.missing", lambda p: _first_channel(p).update(patch="LCL 3")),
+    ("patch.no-sockets", lambda p: _first_channel(p)["patch"].update(sockets="1")),
+    ("strip.index-not-an-int", lambda p: _first_channel(p).update(channel="seven")),
+    ("value.mute-not-boolean", lambda p: _first_channel(p).setdefault("fader", {}).update(
+        muted="yes")),
+    ("alt-patch.malformed", lambda p: _first_channel(p).update(alt_patch="LCL 3")),
+    ("alt-patch.stereo-socket-count", _stereo_alt_patch_of_one_socket),
+    ("output.unknown-group", _output_on_an_unknown_group),
+    ("bus.not-an-object", lambda p: p["busses"].update(Spare=[])),
+    ("plan.busses-not-an-object", lambda p: p.update(busses=[])),
+    ("plan.outputs-not-an-object", lambda p: p.update(outputs=[])),
+    ("bus.unresolved-destination", _dedicated_output_with_no_socket),
+    ("reconcile.unknown-unassigned", _unassigned_input_not_on_the_list),
+])
+def test_a_malformed_part_of_a_hand_edited_plan_is_reported_by_its_code(oracle, rows, code, fn):
+    assert code in codes(verify_plan(mutate(oracle, fn), rows))
+
+
+def test_a_patch_cell_that_is_not_a_socket_is_said_and_not_checked(oracle, rows):
+    """The input list keeps a patch cell it cannot read as it is written; the
+    plan's patch for that row cannot be checked against it."""
+    import dataclasses
+
+    unreadable = [dataclasses.replace(row, patch="Banana 7") if row.name == "Kick" else row
+                  for row in rows]
+    found = [f for f in verify_plan(oracle, unreadable).findings
+             if f.code == "patch.unparsable-stated-socket"]
+    assert [(f.severity, f.where) for f in found] == [(Severity.WARNING, "input list[Kick]")]
+
+
+def test_a_count_past_the_desk_names_no_one_model(oracle, rows):
+    """Every WING has the same strips, Mains and groups, so a count past them
+    says so of every WING, not of the Compact whatever the plan is for."""
+    plan = mutate(oracle, lambda p: (p["channels"][0].__setitem__("channel", 41),
+                                     p["meta"].__setitem__("console_model", "wing-full")))
+    [msg] = [f.message for f in verify_plan(plan, rows).findings
+             if f.code == "strip.index-out-of-range"]
+    assert "every WING has ch 1..40" in msg and "compact" not in msg

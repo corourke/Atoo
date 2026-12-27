@@ -49,7 +49,7 @@ def codes(result) -> list[str]:
 
 def preset_warnings(result) -> list[str]:
     return [f.code for f in result.findings
-            if f.code.startswith("preset.") and f.severity != "info"]
+            if f.code.startswith("preset.") and f.severity not in ("info", "note")]
 
 
 def expanded(plan: dict, library) -> dict:

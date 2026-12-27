@@ -50,7 +50,7 @@ import copy
 
 from atoo import console_facts as facts
 
-_DB = {"type": ["number", "null"], "minimum": facts.MINUS_INF_DB, "maximum": 10.0}
+_DB = {"type": ["number", "null"], "minimum": facts.MINUS_INF_DB, "maximum": facts.FADER_DB_RANGE[1]}
 
 
 def _eq_schema(strips: tuple[str, ...]) -> dict:
@@ -300,8 +300,7 @@ def _inferred_schema(kind: str) -> dict:
 
 
 # Only ever used for a bus/output DESTINATION's patch (_DESTINATION.patch,
-# outputs.*.patch and the `patches` fan-out below; `socket`/`sockets`
-# still read by plan_compat) -- never for a channel's
+# outputs.*.patch and the `patches` fan-out below) -- never for a channel's
 # `patch`, which has the same shape but its
 # own separate group/sockets/stated block keyed off INPUT_SOCKETS,
 # further down. This used to be named _SOCKET and keyed off INPUT_SOCKETS
@@ -411,11 +410,16 @@ CHANNEL_SCHEMA = {
                 # null` it says why the strip is unpatched: the stated
                 # socket was taken, and the text asked for it only if free.
                 "condition": {"type": "string", "minLength": 1},
+                # With `patch: null`: the sheet that took the patch away --
+                # `OFF` in input.csv's patch column. The
+                # engineer's word, so verify says it at INFO.
+                "unpatched": {"type": "string", "minLength": 1},
             },
             "required": ["input", "stereo", "phantom"],
             "additionalProperties": False,
         },
-        # Null only on a strip the conventions ask for "if available" whose
+        # Null on a strip the input list takes OFF (`source.unpatched`), or
+        # on a strip the conventions ask for "if available" whose
         # socket was not (2026-10-01, `instructed_channels.py`): the strip
         # is built, unpatched. verify refuses a null patch anywhere else
         # (`patch.missing`).
@@ -757,6 +761,13 @@ OUTPUT_SCHEMA = {
         # Both strip classes have the identical six-band node, so unlike a
         # channel's ch/aux pair there is nothing to take a union over.
         "processing": _strip_processing_schema(("main", "mtx")),
+        # The desk's monitor outputs this Main or Matrix is the
+        # source of (`/cfg/mon/{1,2}/src`: 1 the phones, 2 the monitor
+        # speakers), where the conventions or instructions say so. The
+        # reply's word only: expansion moves it to the plan's own `monitors`
+        # (`reply_expand.expand_monitor_sources`), which can name
+        # a bus or an aux too, and one the plan does not have.
+        "monitor_source": {"type": "array", "items": {"type": "integer", "enum": [1, 2]}},
         "provenance": {"type": ["string", "object", "null"]},
         # Optional: the same marker a bus or channel carries, for `index`
         # only (ALLOCATED_FIELDS) -- allocation fills a Main/Matrix index
@@ -779,7 +790,9 @@ OUTPUT_SCHEMA = {
 # "capture": what `atoo capture` decided or could not hold
 # when it wrote a plan from a desk. "sheets": what a Save in Build's step 04
 # decided when it carried a sheet's cells into the plan (`atoo/sheets.py`).
-NOTE_SOURCES = ("model", "extraction", "repair", "allocation", "capture", "sheets")
+# "patch": what keeping a change in the show, or a Build Changes, decided
+# when it wrote plan.json (`promote.write`).
+NOTE_SOURCES = ("model", "extraction", "repair", "allocation", "capture", "sheets", "patch")
 
 NOTE_SCHEMA = {
     "type": "object",
@@ -967,7 +980,7 @@ def _sends_schema(target: str) -> dict:
 #
 # So a Matrix fed by several sources is simply named by several of them, and
 # its feeds are its `fed_by` plus every `matrix_sends` naming it
-# (`plan_compat.matrix_feeds`). `fed_by` stays for the one-source Matrix a
+# (`plan_outputs.matrix_feeds`). `fed_by` stays for the one-source Matrix a
 # build writes. Plan schema only: a build from conventions does not produce
 # these yet, so the model's schema does not offer them.
 PLAN_CHANNEL_SCHEMA["properties"]["matrix_sends"] = _sends_schema("matrix")
@@ -1010,6 +1023,8 @@ PLAN_BUS_SCHEMA["properties"]["name_on"] = NAME_ON
 PLAN_BUS_SCHEMA["properties"]["bus_sends"] = _sends_schema("bus")
 PLAN_BUS_SCHEMA["properties"]["matrix_sends"] = _sends_schema("matrix")
 PLAN_OUTPUT_SCHEMA = copy.deepcopy(OUTPUT_SCHEMA)
+# A plan says what each monitor listens to in `monitors`, not on the output.
+del PLAN_OUTPUT_SCHEMA["properties"]["monitor_source"]
 PLAN_OUTPUT_SCHEMA["properties"]["name_on"] = NAME_ON
 PLAN_OUTPUT_SCHEMA["properties"]["matrix_sends"] = _sends_schema("matrix")
 # The desk's own name for a bus, Main or Matrix whose plan key
@@ -1137,6 +1152,21 @@ PLAN_SCHEMA = {
             "required": ["group", "socket", "source"],
             "additionalProperties": False,
         }},
+        # What each of the desk's two monitor outputs listens to
+        # (`/cfg/mon/{1,2}/src`; "1" the phones, "2" the monitor speakers),
+        # the desk's own value: `MAIN.1`, `MTX.4`, `BUS.12`, `AUX.3` or `OFF`.
+        # A capture records it and writes it as outputs.csv's `Monitor 1` and
+        # `Monitor 2` rows; a Save or a build lays those rows on; Apply sets
+        # each monitor named here. A monitor not named is left as the desk
+        # has it. A Main or Matrix named here needs no socket (verify's
+        # `output.monitor-source`).
+        "monitors": {
+            "type": "object",
+            "properties": {key: {"type": "string", "enum": ["OFF", *(
+                f"{group}.{n}" for group, count in facts.MONITOR_SOURCE_COUNT.items()
+                for n in range(1, count + 1))]} for key in ("1", "2")},
+            "additionalProperties": False,
+        },
         "notes": {"type": "array", "items": NOTE_SCHEMA},
         # FR-6.2, folded into the build (no separate
         # pre-compile stage). Where the conventions text itself is at fault
@@ -1939,6 +1969,12 @@ And at the top level:
                                   "name": "..."}} when the conventions say what
                                   feeds this matrix ("fed from Main", "fed from
                                   the Drums bus"); omit or null if they don't say.
+                        monitor_source  optional, ONLY for kind "main" or "matrix":
+                                  the desk's monitor outputs that listen to it --
+                                  [1] the phones, [2] the monitor speakers, [1, 2]
+                                  both -- when the conventions say so ("Matrix 4 is
+                                  the headphone feed"). Such a Matrix needs no
+                                  patch: leave "patch" null with no note.
                         fader     optional, same shape as a channel's fader --
                                   this output strip's own starting level.
                         description   optional, one sentence, free text.

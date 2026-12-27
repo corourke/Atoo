@@ -86,7 +86,7 @@ def test_a_bus_band_that_differs_is_one_warning_naming_every_leaf_and_the_bus():
     state = _desk(**{"/bus/1/eq/2f": 1800.0, "/bus/1/eq/2g": -2.0, "/bus/1/eq/2q": 1.0,
                      "/bus/1/eq/on": 1})
     [finding] = _cv008(state, _bus_plan(eq=_eq(_band("2", freq=1000.0, gain=3.0, q=1.0))))
-    assert (finding.rule_id, finding.severity) == ("CV008", Severity.WARNING)
+    assert (finding.rule_id, finding.severity) == ("CV008", Severity.INFO)
     assert finding.message == (
         'BUS 1 "Drums": EQ band 2: plan says frequency 1000Hz but 1800Hz live; gain 3dB but '
         "-2dB live (more than a step apart). (plan provenance: Busses: Drums get a low cut)")

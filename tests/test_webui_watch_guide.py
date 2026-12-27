@@ -148,7 +148,7 @@ def test_the_verdict_bar_heads_the_alert_table_inside_its_box(assets):
     js = assets["js"]
     for word in ('"Trouble"', '"Warning"', '"All OK"', '"Not watching"'):
         assert word in js[js.index("const VERDICT = {"):]
-    render = _fn(js, "function renderVerdict(worst)")
+    render = _fn(js, "function renderVerdict(worst, counts)")
     assert 'verdictBar.className = "verdict-bar"' in render
     css = assets["css"]
     for cls, solid in (("is-trouble", "--alarm-solid"), ("is-warn", "--caution-solid"),
@@ -358,12 +358,17 @@ ERROR = _finding("error", "WATCH:kick-unmuted", 'CH 1 "Kick"', "The kick drives 
 WARNING = _finding("warning", "CH002", 'DCA 1 "Drums"', "DCA Fader Low With Active Members",
                    "DCA 1 is at the floor.")
 INFO = _finding("info", "CH004", 'DCA 2 "Band"', "DCA Muted, Silencing Active Members", "Muted.")
+NOTE = _finding("note", "T002", 'CH 40 "Talk"', "Talkback Strip Left Out Of Mix Checks", "Left out.")
 
 
 @pytest.mark.parametrize("findings, word, cls, line, lit", [
     ([ERROR, WARNING, INFO], "TROUBLE", "is-trouble", 'CH 1 "Kick": is muted', {"error", "warning", "info"}),
     ([WARNING], "WARNING", "is-warn", 'DCA 1 "Drums": DCA fader low with active members', {"warning"}),
-    ([INFO], "ALL OK", "is-ok", "Nothing on this desk is out of place.", {"info"}),
+    # An INFO is the desk differing from the plan -- still ALL OK,
+    # its count on the pill beside the word; a NOTE is quieter still.
+    ([INFO], "ALL OK", "is-ok", "Nothing on this desk is wrong. 1 to review: where it differs "
+     "from the plan, or something to check.", {"info"}),
+    ([NOTE], "ALL OK", "is-ok", "Nothing on this desk is out of place.", {"note"}),
     ([], "ALL OK", "is-ok", "Nothing on this desk is out of place.", set()),
 ])
 def test_the_verdict_reads_the_desk_and_lights_only_the_counts_that_are_not_zero(
@@ -387,14 +392,14 @@ def test_the_verdict_reads_the_desk_and_lights_only_the_counts_that_are_not_zero
                 f"document.getElementById('watch-verdict-word').innerText === {json.dumps(word)}")
             assert cls in page.locator("#watch-verdict").get_attribute("class")
             assert page.locator("#watch-verdict-line").inner_text() == line
-            for sev in ("error", "warning", "info"):
+            for sev in ("error", "warning", "info", "note"):
                 pill = page.locator(f'.count-pill[data-sev="{sev}"]')
                 assert ("has-count" in pill.get_attribute("class")) == (sev in lit), sev
             # The table's error and warning tags are the large solids.
             if findings:
                 tag = page.locator("#alert-body tr:first-child .sev")
                 assert "big" in tag.get_attribute("class")
-                assert ("solid" in tag.get_attribute("class")) == (findings[0]["severity"] != "info")
+                assert ("solid" in tag.get_attribute("class")) == (findings[0]["severity"] not in ("info", "note"))
             # Phone width: the verdict and counts wrap; the page never
             # scrolls sideways.
             assert page.evaluate("document.documentElement.scrollWidth") <= 390

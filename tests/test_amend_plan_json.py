@@ -151,7 +151,7 @@ def test_a_confirmed_amend_leaves_plan_json_byte_identical(tmp_path, desk, capsy
     assert _amend(show) == 0, capsys.readouterr()
     out = capsys.readouterr().out
     assert (show / "plan.json").read_bytes() == before
-    assert "plan.json is unchanged -- only a build writes it" in out
+    assert "plan.json is unchanged: an amend writes the desk, not the show" in out
     assert "now describes" not in out
 
 
@@ -293,7 +293,7 @@ def test_plan_mode_leaves_the_plan_file_alone(tmp_path, desk, capsys):
     assert code == 0, out
     assert _writes(desk)
     assert plan.read_bytes() == before
-    assert f"{plan} was not changed -- only `atoo build` writes a plan" in out
+    assert f"{plan} was not changed -- writing to a desk never changes a plan file" in out
 
 
 def test_a_bundle_amend_from_another_plan_file_leaves_both_alone(tmp_path, desk, capsys):
@@ -328,7 +328,7 @@ def test_undo_of_a_new_amend_leaves_plan_json_alone_and_says_why(tmp_path, desk,
     assert _undo("--show", str(show)) == 0, capsys.readouterr()
     out = capsys.readouterr().out
     assert (show / "plan.json").read_bytes() == before
-    assert "only a build writes it, and that amend did not" in out
+    assert "plan.json left as it is: that amend did not write it" in out
     for strip in HORN_STRIPS:
         assert desk.state[f"{strip}/name"][0] != "Trumpet"
     # With the amend popped, the desk's plan is the apply-less fallback

@@ -68,8 +68,11 @@ def test_an_unpatched_matrix_verifies_as_applicable_with_one_warning(name):
     assert [(f.code, f.where) for f in result.warnings] == [("output.no-patch", "outputs[Phones]")]
     [warning] = result.warnings
     assert warning.severity == "warning"
-    assert "nothing is patched from this output to a physical socket" in warning.message
-    assert "apply sets it up (its feed, level and processing)" in warning.message
+    # Said as it is, in the engineer's words.
+    assert warning.message.startswith(
+        "never reaches an output: the Matrix is patched to no physical socket, and a Matrix "
+        "feeds nothing else, so what it carries is heard nowhere")
+    assert "Apply still sets its feed, level and processing" in warning.message
     assert "phones or monitor source" in warning.message
     assert '"patch"' in warning.fix
 
@@ -107,6 +110,8 @@ def test_an_unpatched_main_is_a_warning_too():
     assert result.ok
     [warning] = [f for f in result.warnings if f.code == "output.no-patch"]
     assert warning.where == "outputs[Main]"
-    assert "nothing is patched from this output to a physical socket" in warning.message
+    assert warning.message.startswith(
+        "never reaches an output: the Main is patched to no physical socket, and it feeds no "
+        "Matrix that reaches one")
     # The Matrix sentence is for a Matrix only.
     assert "phones or monitor source" not in warning.message

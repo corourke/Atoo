@@ -81,7 +81,7 @@ def home(tmp_path, monkeypatch):
 def show(home):
     show = home / "shows" / "festival"
     show.mkdir(parents=True)
-    (show / "input.csv").write_text("socket,name,category,type\nLCL 1,Kick,drums,Mic\n")
+    (show / "input.csv").write_text("patch,name,category,type\nLCL 1,Kick,drums,Mic\n")
     (show / "instructions.md").write_text("## Channels\n- Kick first.\n")
     return show
 
@@ -221,6 +221,9 @@ def _writes(home):
         ("/api/build/sources/load", {"slot": "input_list", "path": str(home / "x.csv")}),
         ("/api/build/conventions/new", {"path": str(home / "house.md")}),
         ("/api/build/instructions/new", {"expected_bundle": demo_show}),
+        ("/api/build/input-list/new", {"expected_bundle": demo_show}),
+        ("/api/build/bus-sheet/new", {"expected_bundle": demo_show}),
+        ("/api/build/outputs-sheet/new", {"expected_bundle": demo_show}),
         ("/api/bundle/adopt", {"slot": "input_list", "path": str(home / "x.csv"),
                                "expected_bundle": demo_show}),
         ("/api/bundle/adopt", {"slot": "watch", "path": str(home / "w.json"),
@@ -235,7 +238,7 @@ def _writes(home):
 
 
 def test_every_write_endpoint_refuses_the_demo_show(client, home):
-    (home / "x.csv").write_text("socket,name\nLCL 1,Kick\n")
+    (home / "x.csv").write_text("patch,name\nLCL 1,Kick\n")
     (home / "w.json").write_text('{"version": 2, "watch_conditions": []}')
     before = _fingerprint()
     _demo(client)
@@ -412,7 +415,7 @@ def _demo_rules():
 
 def _watch_ids(values: dict) -> set:
     return {f.rule_id for f in run_audit(ConsoleState(values), _demo_rules())
-            if f.rule_id.startswith("WATCH:") and f.severity.value != "info"}
+            if f.rule_id.startswith("WATCH:") and f.severity.value not in ("info", "note")}
 
 
 def test_the_clean_rig_trips_no_watch_condition():
@@ -425,7 +428,7 @@ def test_the_clean_rig_is_quiet_and_each_fault_is_heard():
     alone, adds at least one finding above info, or a watch condition."""
     def loud(values):
         return [f.rule_id for f in run_audit(ConsoleState(values), _demo_rules())
-                if f.severity.value != "info"]
+                if f.severity.value not in ("info", "note")]
     base = webui._load_demo_base()
     assert loud(base) == []
     for name, overrides in webui._DEMO_ISSUES.items():
@@ -555,7 +558,7 @@ def test_the_demo_plan_adds_its_fx_bus_rule_and_the_rig_satisfies_it():
     base = webui._load_demo_base()
     assert rule.check(ConsoleState(base)) == []
     found = rule.check(ConsoleState({**base, **webui._DEMO_ISSUES["vox_verb_bypassed"]}))
-    assert [f.severity.value for f in found] == ["warning"]
+    assert [f.severity.value for f in found] == ["info"]
     assert "switched off" in found[0].message
 
 
@@ -684,7 +687,7 @@ def test_watch_on_the_demo_show_warns_when_its_fx_bus_is_bypassed(client, monkey
                 if "CV015" in new:
                     fired = new["CV015"]
                     break
-            assert fired is not None and fired["severity"] == "warning"
+            assert fired is not None and fired["severity"] == "info"
     finally:
         client.post("/api/watch/stop")
 

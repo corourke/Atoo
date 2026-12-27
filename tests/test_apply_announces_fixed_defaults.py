@@ -23,7 +23,7 @@ def _plan() -> dict:
 
 
 def _notes(result) -> list[str]:
-    return [w for w in result.warnings if w.startswith("INFO ")]
+    return [w for w in result.warnings if w.startswith("NOTE ")]
 
 
 def test_apply_counts_the_strips_it_returns_to_their_main_input():
@@ -31,7 +31,7 @@ def test_apply_counts_the_strips_it_returns_to_their_main_input():
     strips = len(plan["channels"])
     result = apply_plan(plan, FakeConsole(), dry_run=True)
     alt = [n for n in _notes(result) if "set to their main input" in n]
-    assert alt == [f"INFO {strips} strip(s) set to their main input (not their alternate) "
+    assert alt == [f"NOTE {strips} strip(s) set to their main input (not their alternate) "
                    "-- a show apply means stage inputs live"]
 
 
@@ -52,7 +52,7 @@ def test_apply_announces_unity_post_fader_routes_once():
     result = apply_plan(plan, FakeConsole(), dry_run=True)
     unity = [n for n in _notes(result) if "unity" in n]
     assert len(unity) == 1
-    assert unity[0].startswith("INFO 2 direct Main route(s)")
+    assert unity[0].startswith("NOTE 2 direct Main route(s)")
     assert "set to unity (0 dB), post-fader" in unity[0]
 
 
@@ -64,7 +64,7 @@ def test_no_route_no_unity_note_and_notes_are_not_counted_as_warnings():
         out.pop("fed_by", None)
     result = apply_plan(plan, FakeConsole(), dry_run=True)
     assert not [n for n in _notes(result) if "unity" in n]
-    real = [w for w in result.warnings if not w.startswith("INFO ")]
+    real = [w for w in result.warnings if not w.startswith("NOTE ")]
     summary = result.summary()
     if not real:
         assert "warning(s)" not in summary

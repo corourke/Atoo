@@ -68,7 +68,7 @@ def test_a_file_with_no_table_is_one_info_and_nothing_is_applied():
     parsed = category_table.parse("## Categories\n- Drums: red.\n", resolved_name="c.resolved.md")
     assert parsed.table is None and parsed.state == "missing"
     [finding] = parsed.findings
-    assert finding.severity == Severity.INFO and finding.code == category_table.CODE_MISSING
+    assert finding.severity == Severity.NOTE and finding.code == category_table.CODE_MISSING
 
 
 @pytest.mark.parametrize("table, why", [
@@ -214,7 +214,7 @@ def test_each_field_is_filled_only_where_the_reply_left_it_out():
 
     drums = next(f for f in findings if f.code == "reply.category-rule"
                  and f.message.startswith("Drums"))
-    assert drums.severity == Severity.INFO
+    assert drums.severity == Severity.NOTE
     assert "HPF 40 Hz (Snare, Hi-hat" in drums.message        # not Kick
     assert "The reply's own, different value kept: HPF (Kick); DCA (Kick)" in drums.message
     rules = [f for f in findings if f.code == "reply.category-rule"]
@@ -404,7 +404,7 @@ def test_a_build_applies_the_table_and_tells_the_generator(show, monkeypatch, ca
     _write_resolved(show)
     code, provider = _build(show, monkeypatch, LEAN_REPLY)
     assert code == 0
-    assert ("INFO category table: 3 categories in conventions.resolved.md -- code writes "
+    assert ("NOTE category table: 3 categories in conventions.resolved.md -- code writes "
             "their color, HPF, DCA, mute group, fader and Main routing on every channel of "
             "the category whose reply leaves them out") in capsys.readouterr().err
 
@@ -441,7 +441,7 @@ def test_the_switch_turns_the_table_off_and_the_prompt_back(show, monkeypatch, c
                             extra=["--no-category-rules"] if how == "flag" else [])
     assert code == 0
     off = "--no-category-rules" if how == "flag" else "ATOO_CATEGORY_RULES=0"
-    assert f"INFO category table: off ({off})" in capsys.readouterr().err
+    assert f"NOTE category table: off ({off})" in capsys.readouterr().err
     _system, user = provider.calls[0]
     assert "What code writes for you" not in user and '"aliases"' not in user
     assert "### Drums" in user                     # the prose still reaches it

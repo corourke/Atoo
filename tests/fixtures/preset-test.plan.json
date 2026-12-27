@@ -1607,7 +1607,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "MON1",
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             1
@@ -1630,7 +1630,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "MON2",
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             2
@@ -1653,7 +1653,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "MON3",
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             3
@@ -1676,7 +1676,7 @@
       "destination": {
         "type": "dedicated_output",
         "label": "MON4",
-        "socket": {
+        "patch": {
           "group": "LCL",
           "sockets": [
             4
@@ -1835,7 +1835,7 @@
   "outputs": {
     "Main 1": {
       "kind": "main",
-      "socket": null,
+      "patch": null,
       "description": "Full band mix, EQ'd so it sounds good for a recording; feeds Matrix 1.",
       "provenance": "Outputs: 'Main should be the full mix, EQed so it sounds good for a recording. Send to Matrix 1.' No physical output socket stated for Main itself.",
       "index": 1
@@ -1846,7 +1846,7 @@
         "type": "main",
         "index": 1
       },
-      "socket": {
+      "patch": {
         "group": "LCL",
         "sockets": [
           7,

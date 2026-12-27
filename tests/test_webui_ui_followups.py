@@ -538,6 +538,25 @@ def test_a_long_refusal_wraps_inside_the_busses_box(served_church):
         assert "busses[" not in reason
 
 
+def test_a_bus_rows_fields_come_from_the_sheets_columns(served_church):
+    """The page lays out the bus sheet's columns as the server
+    sends them (`sheets.BUS_COLUMNS`) rather than from a list of its own. The
+    row and what folds open under it read as they did."""
+    with _Browser() as b:
+        page = b.page(served_church, 1440)
+        _open_step(page, "plan")
+        heads = page.eval_on_selector_all("#plan-busses-table thead th",
+                                          "els => els.map(e => e.textContent.trim())")
+        assert [h for h in heads if h in ("Name", "Role", "Width", "Outputs")] == \
+            ["Name", "Role", "Width", "Outputs"]
+        page.click('#plan-busses-table tr[data-bus-label="Bus 10"] .row-expand-btn')
+        page.wait_for_selector('input[data-bus-row="Bus 10"][data-bus-col="sources"]')
+        labels = page.eval_on_selector_all(
+            '#plan-busses-table .sheet-kv dt', "els => els.map(e => e.textContent.trim())")
+        assert labels[:9] == ["Sources", "Tap", "FX", "Preset", "DCA", "Mute group", "Label",
+                              "Notes", "Feeds"], labels
+
+
 def test_a_page_that_joins_a_running_watch_shows_every_finding_already_there(
         served_church, monkeypatch):
     """A page that joins a running watch -- opened after Start,

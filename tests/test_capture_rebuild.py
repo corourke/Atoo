@@ -63,6 +63,8 @@ def test_a_captured_show_rebuilds_with_its_sheets(tmp_path, monkeypatch, capsys)
     err = capsys.readouterr().err
     assert code == 0, err
     plan = json.loads((show / "plan.json").read_text())
+    # Rebuild Plan flips a captured plan to built.
+    assert plan["meta"]["made_from"] == "built"
 
     # Bus 3 is the desk's VOCALS again: to Main 1, to USB 43-44, and on to
     # Broadcast Mix and Presentr, as the sheet's rows say.

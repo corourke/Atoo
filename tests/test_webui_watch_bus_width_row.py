@@ -119,7 +119,7 @@ def test_the_page_draws_the_rows_and_drops_the_width_row(home, demo_copy, monkey
                 page.click("#start-btn")
                 page.wait_for_selector("#alert-body tr:has-text('CV020')", timeout=30000)
                 row = page.locator("#alert-body tr", has_text="CV020").first
-                assert "WARNING" in row.inner_text().upper()
+                assert "INFO" in row.inner_text().upper()
                 assert 'BUS 1 "Vox Wedge": the plan has this bus mono' in row.inner_text()
                 # The Vocals bus is a stereo bus on one side, and the plan
                 # does not declare the socket; the wedge it does declare is quiet.

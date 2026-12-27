@@ -722,6 +722,403 @@ def with_stated_order(intent_: dict, conventions: str, rows) -> tuple[dict, list
         f"{', '.join(order)}, filled by code; {why}"]
 
 
+#: A line that orders the channels of one category: "Within band: cajon, guitar mic, guitar DI",
+#: "Within the drums - kick, snare, hats", "Drums order: kick, snare, hats". Which category it
+#: names is read by `stated_within`; a label that is no category ("Patch order:") is not one.
+_WITHIN_LINE_RE = re.compile(
+    r"^[\W_]*(?:within\s+(?:the\s+)?(?P<cat>[a-z][\w ./&-]*?)|(?P<cat2>[a-z][\w ./&-]*?)\s+order)"
+    r"[*_]*\s*[:\-–—]\s*(?P<list>.+)$", re.IGNORECASE)
+
+
+def _categories_named(word: str, categories: list[str], table_entries=()) -> list[str]:
+    """The show's categories `word` names: the ones it is (case and a plural's s aside), or that a
+    Category table entry lists it under; failing those, the categories of its family."""
+    direct = [c for c in categories if _same_word(word, c)]
+    for entry in table_entries:
+        names = [entry.get("name") or "", *(entry.get("aliases") or [])]
+        if any(_same_word(word, n) for n in names):
+            direct += [c for c in categories if any(_same_word(c, n) for n in names) and c not in direct]
+    if direct or _family(word) is None:
+        return direct
+    return [c for c in categories if _family(_order_word(c)) == _family(word)]
+
+
+def strip_name(name: str, intent_: dict, rows) -> str | None:
+    """The strip a stated channel name is, as the build will name it: an `add_channel`'s own name,
+    or the row it nearly names (`row_key`: "guitar mic" is the "Gtr Mic" row), or the L/R pair of
+    rows it names without a side ("guitar DI" is the pair "Gtr DI L" / "Gtr DI R", which a build
+    names "Gtr DI"). None when it names none, or several."""
+    words, side = row_key(name)
+    if not words:
+        return None
+    ops = [op for op in intent_.get("ops") or [] if op.get("op") == "add_channel" and op.get("name")]
+    found = [op["name"] for op in ops if row_key(op["name"]) == (words, side)]
+    if len(found) == 1:
+        return found[0]
+    matched = [r.name for r in rows if row_key(r.name) == (words, side)]
+    if len(matched) == 1:
+        return matched[0]
+    if side is None and not matched:
+        left = [r.name for r in rows if row_key(r.name) == (words, "L")]
+        right = [r.name for r in rows if row_key(r.name) == (words, "R")]
+        if len(left) == 1 and len(right) == 1:
+            return _SIDE_RE.sub("", left[0]).strip() or left[0]
+    return None
+
+
+def stated_within(conventions: str, categories: list[str], intent_: dict, rows,
+                  table_entries=()) -> tuple[list[str], list[str]]:
+    """The channels the conventions put in order within a category, as strip names (`strip_name`),
+    in that order, and the lines that say so. Every listed name must be a strip of the show for a
+    line to count: a line naming something else is not an order of channels. Several lines (one
+    per category) join in the order they are written."""
+    names: list[str] = []
+    lines: list[str] = []
+    sentences = [s for line in (conventions or "").splitlines() for s in re.split(r"(?<=[a-z][.!?])\s+", line)]
+    for line in sentences:
+        m = _WITHIN_LINE_RE.match(line.strip())
+        if not m:
+            continue
+        cat = _order_word(m.group("cat") or m.group("cat2") or "")
+        if not cat or not _categories_named(cat, categories, table_entries):
+            continue
+        listed = re.split(r"(?<=[a-z0-9])\.(?:\s|$)", m.group("list").strip(), maxsplit=1, flags=re.IGNORECASE)[0]
+        items = [w.strip(" .") for w in _ORDER_SPLIT_RE.split(listed) if w.strip(" .")]
+        strips = [strip_name(w, intent_, rows) for w in items]
+        if len(items) < 2 or any(s is None for s in strips):
+            continue
+        names += [s for s in strips if s not in names]
+        lines.append(line.strip().lstrip("-*# ").strip())
+    return names, lines
+
+
+def with_stated_within(intent_: dict, conventions: str, rows) -> tuple[dict, list[str]]:
+    """The intent whose `order` op puts the channels of a category in the order the conventions
+    state ("Within band: cajon, guitar mic, guitar DI"; `stated_within`), when the reply's op
+    orders none within a category, filled by code at INFO. A name the reply did write in `channels`
+    is read as the strip it nearly names (`strip_name`), since the compile matches them by name.
+    With no `order` op (no category order stated or written) the input list's order stands, and
+    this changes nothing."""
+    ops = list(intent_.get("ops") or [])
+    at = next((k for k, op in enumerate(ops) if op.get("op") == "order"), None)
+    if at is None:
+        return intent_, []
+    op = dict(ops[at])
+    infos: list[str] = []
+    if op.get("channels"):
+        written = [str(n) for n in op["channels"]]
+        read = [strip_name(n, intent_, rows) or n for n in written]
+        if read == written:
+            return intent_, []
+        op["channels"] = read
+        infos.append("the reply's order within a category names " + ", ".join(
+            f"{w!r} as {r!r}" for w, r in zip(written, read) if w != r))
+    else:
+        entries = [e for e in intent_.get("categories") or [] if isinstance(e, dict)]
+        names, lines = stated_within(conventions, show_categories(intent_, rows), intent_, rows, entries)
+        if not names:
+            return intent_, []
+        op["channels"] = names
+        infos.append(f"within their category, the channels {', '.join(names)} are first, in that order, "
+                     f"as the conventions state ({'; '.join(lines)[:120]!r}), filled by code")
+    ops[at] = op
+    return {**intent_, "ops": ops}, infos
+
+
+# -- the members a bus, DCA or mute group line states ------------------------------------------
+
+#: An item under a section that names the kind, with no colon: "- Drums DCA should include every
+#: channel in the drums category." `asked_for` reads only "- Name: ..." items.
+_INCLUDE_ITEM_RE = re.compile(r"^\s*[-*]\s*\**(?P<name>[A-Za-z][\w &/'-]{0,30}?)\**\s+(?:dca|bus|mute\s+group)?\s*"
+                              r"(?:should\s+include|includes?|contains?)\s+(?P<text>.+)$", re.IGNORECASE)
+#: Where a line's members end: "<members> route to bus ...", "<members> go to ...".
+_MEMBERS_END_RE = re.compile(r"\s+(?:route|routes|routed|go|goes|feed|feeds|are\s+sent|send|sends)\s+(?:in)?to\b",
+                             re.IGNORECASE)
+_MEMBERS_START_RE = re.compile(r"^(?:.*?\b(?:should\s+include|includes?|contains?)\s+)", re.IGNORECASE)
+_MEMBER_SPLIT_RE = re.compile(r"\s*(?:,\s*(?:and\s+)?|\s+and\s+|\s*&\s*|\s+plus\s+)\s*", re.IGNORECASE)
+_SAME_AS_RE = re.compile(r"\bsame\s+(?:membership|members)\s+as\s+(?:the\s+)?(?P<name>[\w &/'-]+?)\s*"
+                         r"(?P<kind>dca|bus|mute\s+group)?\s*\.?$", re.IGNORECASE)
+#: A part of an item that is a setting, not a member: where a member list with no "route to" ends
+#: ("the strings and Hollis Vox, pre-fader, on LCL 5").
+_SETTING_RE = re.compile(r"\d|\b(?:pre|post|fader|db|mono|stereo|unity|lcl|local|aes50|usb|outputs?|outs?|routed?|"
+                         r"routes|bus|main|level|width|feeding|feeds?|at|on|to)\b", re.IGNORECASE)
+_REST_MEMBERS_RE = re.compile(r"\ball\s+(?:the\s+)?other\b|\beverything\s+else\b|\bthe\s+rest\b", re.IGNORECASE)
+_ALL_MEMBERS_RE = re.compile(r"^(?:all|every)\s+(?:the\s+)?(?:input\s+)?(?:channels?|inputs?|strips?)$", re.IGNORECASE)
+#: Categories "all channels" does not mean: a talkback, an oscillator, a spare. Only a line naming
+#: one puts it in a mix (an explicit instruction wins; the conventions' "all" is the band).
+_UTILITY_WORDS = {"talkback", "tb", "talk", "comms", "comm", "intercom", "osc", "oscillator", "tone", "test",
+                  "spare", "utility", "unused", "cue"}
+
+
+@dataclass(frozen=True)
+class MemberLine:
+    """A bus, DCA or mute group item that states its members: its kind (as `AskedFor`), name, the
+    member text and the whole line."""
+    kind: str
+    name: str
+    text: str
+    line: str
+
+
+def member_lines(conventions: str) -> list[MemberLine]:
+    """The items under a Busses, DCAs or Mute groups heading, written "- Name: ..." or "- Name DCA
+    should include ...", with the text that names their members."""
+    out: list[MemberLine] = []
+    kind = None
+    for line in (conventions or "").splitlines():
+        if line.lstrip().startswith("#"):
+            words = line.casefold()
+            kind = next((k for key, k in _SECTION_KINDS if key in words), None)
+            continue
+        if kind not in ("bus", "DCA", "mute group"):
+            continue
+        m = _ITEM_RE.match(line)
+        if m and 1 <= len(m.group(1).split()) <= 4:
+            out.append(MemberLine(kind, m.group(1).strip().strip("\"“”'"), m.group(2).strip(), line.strip()))
+            continue
+        m = _INCLUDE_ITEM_RE.match(line)
+        if m:
+            out.append(MemberLine(kind, m.group("name").strip(), m.group("text").strip(), line.strip()))
+    return out
+
+
+def _member_word(part: str) -> tuple[str, bool]:
+    """A member part without its decoration, and whether it was written as a category ("vocals
+    channels", "all guitars-category channels", "every channel in the drums category")."""
+    t = part.casefold().strip(" .;")
+    t = re.sub(r"^(?:include|includes)\s+", "", t)
+    as_category = bool(re.search(r"\b(?:channels?|inputs?|strips?|instruments?|category|categories)\b|-category\b|"
+                                 r"^(?:all|every)\b", t))
+    m = re.match(r"^(?:all|every)\s+(?:the\s+)?(?:channels?|inputs?)\s+(?:in|of)\s+(?:the\s+)?(.+?)\s+"
+                 r"(?:category|categories|section)$", t)
+    if m:
+        t = m.group(1)
+    t = re.sub(r"^(?:all\s+|every\s+)?(?:of\s+)?(?:the\s+)?", "", t)
+    t = re.sub(r"[\s-]*(?:category|categories)\b", "", t)
+    t = re.sub(r"\s+(?:channels?|inputs?|strips?|instruments?|mics?)$", "", t)
+    return t.strip(" -"), as_category
+
+
+def stated_members(item: MemberLine, categories: list[str], intent_: dict, rows, table_entries=(),
+                   claimed: set | None = None, stated: dict | None = None) -> dict | None:
+    """The members `item` states, as `{"categories": [...], "channels": [...]}` in the show's own
+    names, or None when its text cannot be read as members (left to the reply).
+
+    The members are the text before "route(s) to" / "go to" (or after "should include"), split on
+    commas and "and". A part written as a category ("vocals channels", "all guitars-category
+    channels") is the categories it names (`_categories_named`); another is a strip (`strip_name`),
+    else a category it names in so many words. "all (input) channels" is every category but a
+    utility one (`_UTILITY_WORDS`); "all other ..." is every such category no other item of the
+    kind claims (`claimed`); "same membership as the Vocals DCA" is that item's (`stated`). A text
+    with no such phrase is read part by part from its start, up to the first part that is not a
+    member ("the strings and Hollis Vox, pre-fader, on LCL 5")."""
+    text = item.text
+    band = [c for c in categories if not (set(_order_word(c).split()) & _UTILITY_WORDS)]
+    same = _SAME_AS_RE.search(text)
+    if same:
+        key = _norm_name(same.group("name"))
+        return (stated or {}).get(key)
+    if _REST_MEMBERS_RE.search(text):
+        return {"categories": [c for c in band if c not in (claimed or set())], "channels": []}
+    end = _MEMBERS_END_RE.search(text)
+    bounded = end is not None or bool(_MEMBERS_START_RE.match(text))
+    phrase = text[:end.start()] if end else text
+    phrase = _MEMBERS_START_RE.sub("", phrase, count=1)
+    phrase = re.split(r"(?<=[a-z0-9])\.(?:\s|$)", phrase, maxsplit=1, flags=re.IGNORECASE)[0]
+    cats: list[str] = []
+    chans: list[str] = []
+    parts = [p for p in _MEMBER_SPLIT_RE.split(phrase) if p.strip(" .")]
+    for n, part in enumerate(parts):
+        if _ALL_MEMBERS_RE.match(part.strip(" .")):
+            cats += [c for c in band if c not in cats]
+            continue
+        word, as_category = _member_word(part)
+        strip = None
+        if as_category:
+            found_cats = _categories_named(word, categories, table_entries)
+        else:                               # a category by its own name, else a strip, else a family
+            found_cats = _categories_named(word, categories, table_entries) if not _family_only(
+                word, categories, table_entries) else []
+            strip = None if found_cats else strip_name(word, intent_, rows)
+            if not found_cats and strip is None and len(word.split()) == 1:
+                found_cats = _categories_named(word, categories, table_entries)
+        if strip is not None:
+            chans.append(strip)
+        elif found_cats:
+            cats += [c for c in found_cats if c not in cats]
+        elif bounded or n == 0 or not _SETTING_RE.search(part):
+            return None                         # a part that is no member: not a member list
+        else:
+            break                               # the members ended; the rest is settings
+    if not cats and not chans:
+        return None
+    return {"categories": cats, "channels": chans}
+
+
+def _family_only(word: str, categories: list[str], table_entries=()) -> bool:
+    """Whether `word` names categories only through its family, not by a category's own name or a
+    Category table entry: "vox" for a "Vocals" category, where a strip may be called "Vox"."""
+    if any(_same_word(word, c) for c in categories):
+        return False
+    for entry in table_entries:
+        if any(_same_word(word, n) for n in [entry.get("name") or "", *(entry.get("aliases") or [])]):
+            return False
+    return True
+
+
+def _norm_name(text) -> str:
+    return re.sub(r"\s+", " ", str(text or "")).strip().casefold()
+
+
+def _explicit_elsewhere(name: str, item_line: str, conventions: str, intent_: dict, rows) -> tuple[list, list]:
+    """Strips another line of the conventions or instructions puts in, or keeps out of, the object
+    `name` in so many words, a phrase binding the one to the other: "add TB Mic to the Kit Monitor",
+    "Kick goes in the Drums DCA"; "Kick is not in the Vox IEM", "keep Kick out of the Vox IEM",
+    "the Vox IEM without Kick". An explicit instruction, which wins over a membership stated by
+    category. A line that only mentions both is not one."""
+    names = {op["name"] for op in intent_.get("ops") or [] if op.get("op") == "add_channel" and op.get("name")}
+    names |= {r.name for r in rows}
+    obj = rf"(?:the\s+)?{re.escape(name)}(?![\w-])"
+    added, removed = [], []
+    lines = [x for x in (conventions or "").splitlines() if x.strip() and x.strip() != item_line]
+    for strip in sorted(names):
+        if strip.casefold() == name.casefold():
+            continue
+        st = rf"(?<![\w-]){re.escape(strip)}(?![\w-])"
+        put = [rf"\b(?:add|put|send|route|include)\s+{st}\s+(?:in|into|on|to)\s+{obj}",
+               rf"{st}\s+(?:also\s+)?(?:goes|go|is|are)\s+(?:in|into|on|to)\s+{obj}"]
+        keep = [rf"{st}\s+(?:is|are|goes|go)?\s*(?:not|never)\s+(?:in|into|on|to)\s+{obj}",
+                rf"\b(?:keep|leave)\s+{st}\s+out\s+of\s+{obj}",
+                rf"{obj}\s+(?:mix\s+)?(?:without|except)\s+{st}",
+                rf"\bno\s+{st}\s+(?:in|on)\s+{obj}"]
+        for line in lines:
+            if any(re.search(p, line, re.IGNORECASE) for p in keep):
+                removed.append(strip)
+                break
+            if any(re.search(p, line, re.IGNORECASE) for p in put):
+                added.append(strip)
+                break
+    return added, removed
+
+
+def _strip_categories(intent_: dict, rows) -> dict[str, str]:
+    """Each strip the intent will build, by name, with its category: an `add_channel`'s (its own
+    category, else its first row's), then every row no `add_channel` takes."""
+    by_row = {r.name.casefold(): r for r in rows}
+    out: dict[str, str] = {}
+    taken: set[str] = set()
+    for op in intent_.get("ops") or []:
+        if op.get("op") != "add_channel" or not op.get("name"):
+            continue
+        names = [str(n) for n in (op.get("rows") or [op["name"]])]
+        taken |= {n.casefold() for n in names}
+        row = by_row.get(names[0].casefold())
+        out[op["name"]] = str(op.get("category") or (row.category if row else "") or "")
+    for r in rows:
+        if r.name.casefold() not in taken:
+            out.setdefault(r.name, r.category or "")
+    return out
+
+
+def _same_members(a: dict, b: dict, categories: list[str], table_entries, strips: dict[str, str]) -> bool:
+    """Whether two `members` put the same strips in the object: a category, a reply's word for one
+    and the strips it holds are one thing ("Keys and Organ" by name, or the keys category and
+    Organ)."""
+    def held(m):
+        if m.get("all"):
+            return {n.casefold() for n in strips}
+        cats = set()
+        for c in m.get("categories") or []:
+            cats |= {_norm_name(x) for x in (_categories_named(_order_word(str(c)), categories, table_entries)
+                                             or [str(c)])}
+        out = {n.casefold() for n, cat in strips.items() if _norm_name(cat) in cats}
+        return out | {_norm_name(c) for c in m.get("channels") or []}
+    return held(a) == held(b)
+
+
+def with_stated_members(intent_: dict, conventions: str, rows, *, build_missing: bool = True
+                        ) -> tuple[dict, list[str]]:
+    """The intent with the members each bus, DCA and mute group item of the conventions states
+    (`member_lines`, `stated_members`): an op whose `members` differ is given the stated ones,
+    and a DCA or mute group asked for that way that the reply left out is built with them
+    (`build_missing`), filled by code at INFO naming the line. A strip another line puts in or
+    keeps out of the object in so many words (`_explicit_elsewhere`) wins over the stated set. An
+    item whose members cannot be read, or that names no channel the show has, stays the reply's."""
+    ops = list(intent_.get("ops") or [])
+    entries = [e for e in intent_.get("categories") or [] if isinstance(e, dict)]
+    categories = show_categories(intent_, rows)
+    lines = member_lines(conventions)
+    kind_of = {"bus": ("add_bus", None), "DCA": ("add_group", "dca"), "mute group": ("add_group", "mute_group")}
+    stated: dict[str, dict] = {}
+    claimed: dict[str, set] = {}
+    unread: set[str] = set()                # kinds with an item whose members cannot be read
+    for item in lines:                      # what each item claims, for "all other ..."
+        named = _categories_named(_order_word(item.name), categories, entries) if len(item.name.split()) == 1 else []
+        claimed.setdefault(item.kind, set()).update(named)
+        if _REST_MEMBERS_RE.search(item.text) or _SAME_AS_RE.search(item.text):
+            continue
+        got = stated_members(item, categories, intent_, rows, entries)
+        if got:
+            claimed[item.kind].update(got["categories"])
+        else:
+            unread.add(item.kind)
+    infos: list[str] = []
+    made = made_names(intent_)
+    for item in lines:
+        if _REST_MEMBERS_RE.search(item.text) and item.kind in unread:
+            continue                        # "all other": only when every other item could be read
+        others = claimed.get(item.kind, set()) - set(
+            _categories_named(_order_word(item.name), categories, entries) if len(item.name.split()) == 1 else [])
+        got = stated_members(item, categories, intent_, rows, entries, claimed=others, stated=stated)
+        if not got:
+            continue
+        added, removed = _explicit_elsewhere(item.name, item.line, conventions, intent_, rows)
+        got = {"categories": list(got["categories"]), "channels": [*got["channels"],
+                                                                   *(a for a in added if a not in got["channels"])]}
+        stated[_norm_name(item.name)] = got
+        if removed:                         # an instruction keeps a strip out: the reply's stands
+            infos.append(f"{item.kind} {item.name!r}: its members stay as the reply wrote them, since another "
+                         f"line keeps {', '.join(removed)} out of it")
+            continue
+        op_name, obj = kind_of[item.kind]
+        names = {_norm_name(item.name), *(_norm_name(a) for a in _NAMED_RE.findall(item.text))}
+        at = next((k for k, op in enumerate(ops) if op.get("op") == op_name
+                   and (obj is None or op.get("object") == obj)
+                   and _norm_name(op.get("name")) in names), None)
+        members = {"categories": got["categories"], "channels": got["channels"]}
+        why = f"as the conventions state ({item.line.lstrip('-* ')[:100]!r})"
+        if added:
+            why += f", with {', '.join(added)}, as another line says"
+        words = _Words(members)
+        if at is not None:
+            if _same_members(ops[at].get("members") or {}, members, categories, entries,
+                             _strip_categories(intent_, rows)):
+                continue
+            before = _Words(ops[at].get("members") or {})
+            ops[at] = {**ops[at], "members": members}
+            infos.append(f"{item.kind} {item.name!r}: its members are {words}, {why}, filled by code; "
+                         f"the reply's were {before}")
+        elif obj is not None and build_missing and not (names & made):
+            ops.append({"op": "add_group", "object": obj, "name": item.name, "members": members})
+            infos.append(f"{item.kind} {item.name!r} with {words}, {why}, filled by code: the reply did not make it")
+    if not infos:
+        return intent_, []
+    return {**intent_, "ops": ops}, infos
+
+
+class _Words(str):
+    """`members` in words, for an INFO line."""
+    def __new__(cls, members: dict):
+        if members.get("all"):
+            return super().__new__(cls, "all channels")
+        parts = []
+        if members.get("categories"):
+            parts.append("the categories " + ", ".join(members["categories"]))
+        if members.get("channels"):
+            parts.append("the channels " + ", ".join(members["channels"]))
+        return super().__new__(cls, " and ".join(parts) or "none")
+
+
 def asked_for(conventions: str) -> list[AskedFor]:
     """The buses, DCAs, mute groups and outputs the conventions ask for, one per `- Name: ...`
     item under a heading that names the kind ("## Busses", "## DCAs", "## Mute Groups",
@@ -902,10 +1299,11 @@ def with_reasonable_values(intent_: dict) -> tuple[dict, list[str]]:
 
 # -- Main's sockets, when the conventions state them -------------------------------------------
 
-_GROUP_WORDS = {"local": "LCL", "lcl": "LCL", "usb": "USB", "aux": "AUX"}
+#: An output socket in words: a group as a sentence names it (`input_list.TEXT_BOX`, `TEXT_GROUP`),
+#: then the number, or a range or pair ("Local outputs 1-2", "stage box A outs 7 & 8", "LCL 3/4").
 _OUT_SOCKETS_RE = re.compile(
-    r"\b(local|lcl|usb|aux|aes50[\s-]?([abc]))\b\s*(?:xlrs?\s*)?(?:outputs?|outs?|xlrs?)?\s*#?\s*(\d{1,3})"
-    r"(?:\s*(?:-|–|to|through|thru|\+|and|&)\s*(\d{1,3}))?", re.IGNORECASE)
+    rf"(?<![\w/-])(?:{input_list.TEXT_BOX}|{input_list.TEXT_GROUP})\s*(?:xlrs?\s*)?(?:outputs?|outs?|xlrs?)?\s*#?\s*"
+    r"(?P<first>\d{1,3})(?:\s*(?:-|–|to|through|thru|\+|and|&|/)\s*(?P<last>\d{1,3}))?", re.IGNORECASE)
 _OUTPUT_WORD_RE = re.compile(r"\bout(?:put)?s?\b|\bxlrs?\b", re.IGNORECASE)
 
 
@@ -959,8 +1357,8 @@ def stated_sockets(item: AskedFor) -> dict | None:
     m = _OUT_SOCKETS_RE.search(item.text)
     if m is None:
         return None
-    group = m.group(2).upper() if m.group(2) else _GROUP_WORDS[m.group(1).casefold()]
-    first, last = int(m.group(3)), int(m.group(4)) if m.group(4) else None
+    group = input_list.text_group(m)
+    first, last = int(m.group("first")), int(m.group("last")) if m.group("last") else None
     return {"group": group, "first": first, "count": 2 if last == first + 1 else None}
 
 
@@ -1348,6 +1746,9 @@ def generate_plan(conventions: str, input_csv: str, *, provider, console_model: 
         intent_, hpf_infos = with_stated_hpf(intent_, rows, conventions_text)
         intent_, strip_infos = with_asked_strips(intent_, conventions_text, rows)
         intent_, order_infos = with_stated_order(intent_, conventions_text, rows)
+        intent_, within_infos = with_stated_within(intent_, conventions_text, rows)
+        intent_, member_infos = with_stated_members(intent_, conventions_text, rows)
+        order_infos = [*order_infos, *within_infos, *member_infos]
         filled["rows"] = [*filled["rows"], *pair_infos, *aux_infos, *hpf_infos, *strip_infos, *order_infos]
         intent_, filled["outputs"] = with_stated_outputs(intent_, asked, console_model, boxes, conventions_text)
         intent_, filled["main"] = with_main(with_rows(intent_, rows), asked, conventions_text)

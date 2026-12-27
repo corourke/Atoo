@@ -129,7 +129,7 @@ def test_every_build_step_puts_its_block_headers_outside_the_box(client):
         "panel-conventions": ["House conventions"],
         "panel-input-list": ["Input list"],
         "panel-instructions": ["Conventions, in order", "Instructions"],
-        "panel-plan": ["Plan"],
+        "panel-plan": ["Plan", "Desk sheets"],
     }
     for panel_id, titles in heads.items():
         panel = _panel(html, panel_id)
@@ -175,20 +175,15 @@ def test_step_04_is_one_plan_block_with_three_sections_in_the_maintainers_order(
 
 
 def test_setup_js_draws_the_build_output_and_the_details_fold(client):
+    # What the Build output draws -- the changes list, the Details fold
+    # with the notes and the log, each table's block -- is checked in the
+    # browser: test_build_output_dom.py.
     js = client.get("/static/setup.js").text
-    for name in ("function renderBuildOutput(", "function sourceLine(", "function verifyLine(",
-                 "function factsLine(", "function detailsFold(", "function renderChanges(",
-                 "function changeChip(", "function changeRowClass(", "function blockHead("):
-        assert name in js, name
     # The verdict, the findings line and the counts, by the ids the
     # shell gives them.
     for element_id in ("plan-source", "plan-verify-line", "plan-output", "plan-state-tag",
                        "sec-changes", "options-aside", "options-building"):
         assert f'"{element_id}"' in js, element_id
-    # Notes and build details under one folded Details line (the maintainer).
-    assert '<details class="fold-details" id="plan-notes-details">' in js
-    assert "<summary>Details" in js
-    assert "Notes from the model" in js
     # Options folds, remembered per viewer, and opens for a build.
     assert 'const OPTIONS_OPEN_KEY = "atoo.build.optionsOpen";' in js
     assert "openOptions();" in js
@@ -216,16 +211,14 @@ def test_setup_js_reads_the_comparison_the_build_keeps(client):
 
 def test_the_tables_mark_changed_rows_and_are_blocks(client):
     js = client.get("/static/setup.js").text
-    assert "${changeRowClass(id)}" in js
-    assert 'changeChip(cardId("channel", ' in js
+    assert "+ changeRowClass(id)" in js
+    assert "changeChipEl(id)" in js and 'const id = cardId("channel", ch.name);' in js
     # Busses and Mains and Matrix draw one row builder (the bus sheet).
-    assert "changeChip(cardId(cardKind, key))" in js
+    assert "key != null ? changeChipEl(id) : null" in js
     assert 'busSheetRows("bus", busses, display, "bus")' in js
     assert 'busSheetRows("output", outputs, display, "output")' in js
-    for title in ('blockHead("Channels"', 'blockHead("Busses"', 'blockHead("Mains and Matrix"'):
-        assert title in js, title
-    assert '<section class="panel box plan-table-section" id="plan-channels-block">' in js
-    assert '<summary class="section-head"><h3>Changed since the last build</h3>' in js
+    # (each block's head and box, and the changes list, in the browser:
+    # test_build_output_dom.py)
 
 
 def test_an_unasked_change_jumps_to_the_list_and_counts_in_the_verdict(client):
@@ -233,7 +226,11 @@ def test_an_unasked_change_jumps_to_the_list_and_counts_in_the_verdict(client):
     assert 'finding.code === "rebuild.unasked-change"' in js
     assert 'target: "#sec-changes"' in js
     shell = client.get("/static/shell.js").text
-    assert '(counts.check ? "· " + counts.check + " to check" : "no errors")' in shell
+    # A rebuild's unasked change is in To check, which the verdict counts
+    # with the critic's WARNINGs.
+    assert "const toCheck = counts.check + counts.adviceWarnings;" in shell
+    assert ('(toCheck ? "· " + toCheck + " to check"\n'
+            '        : (toReview ? "· " + toReview + " to review" : "no errors"))') in shell
 
 
 def test_styles_carry_the_block_rule_and_the_type_floor(client):
@@ -271,7 +268,7 @@ def test_no_badge_class_of_its_own_and_no_retired_colours(client):
     css = client.get("/static/styles.css").text
     js = client.get("/static/setup.js").text
     assert ".chg-chip" not in css and "chg-chip" not in js
-    assert '`<span class="state chg-state${unasked ? " is-warn" : ""}"' in js
+    assert 'class: `state chg-state${unasked ? " is-warn" : ""}`' in js
     assert re.search(r"\.sev\.sev-error \{[^}]*var\(--danger-bg\)[^}]*var\(--danger-fg\)", css)
     assert ".sev-ok { background: var(--info-bg)" not in css
     assert ".setup-notes-details" not in css

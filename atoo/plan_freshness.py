@@ -34,6 +34,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from atoo import conventions_ref
+from atoo import made_from
 
 CURRENT = "current"
 STALE = "stale"
@@ -85,7 +86,7 @@ def assess(plan: object, *, conventions: "Path | None", instructions: "Path | No
     # A plan captured from a desk (`atoo capture`) was made from no
     # conventions and no instructions, so there is nothing to compare:
     # "cannot tell" would offer a rebuild that replaces the capture.
-    captured = meta.get("made_from") in ("desk", "snap")
+    captured = meta.get("made_from") in made_from.CAPTURED_FROM
     house = layers.get("conventions")
     if captured:
         pass

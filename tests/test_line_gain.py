@@ -114,7 +114,7 @@ def test_build_does_not_copy_a_mic_gain_onto_a_line_source():
     assert channels["Kick"]["processing"]["gain_db"] == 20
     assert channels["Playback"]["processing"]["gain_db"] == 0.0
     [info] = infos
-    assert info.severity.value == "info" and "'Playback'" in info.message
+    assert info.severity.value == "note" and "'Playback'" in info.message
     assert "20 dB" in info.message and info.where == "channels[Playback]"
 
 

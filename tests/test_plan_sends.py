@@ -10,7 +10,7 @@ import copy
 
 import jsonschema
 
-from atoo import plan_compat
+from atoo import plan_outputs
 from atoo.apply import _build_write_targets
 from atoo.audit import (
     ConsoleState, planned_routing_legs, planned_routes, unplanned_route_findings,
@@ -64,7 +64,7 @@ def test_the_plan_schema_holds_them_and_the_models_does_not():
 
 
 def test_a_matrix_is_fed_by_every_send_that_names_it():
-    feeds = plan_compat.matrix_feeds(_plan())
+    feeds = plan_outputs.matrix_feeds(_plan())
     assert feeds["PA"] == [("main", "Main", "post")]
     assert feeds["Drum IEM"] == [("channel", "Kick", "pre")]
 

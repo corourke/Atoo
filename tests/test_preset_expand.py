@@ -24,7 +24,6 @@ from pathlib import Path
 
 import pytest
 
-from atoo import plan_compat
 from atoo import apply as apply_module
 from atoo import console_facts as facts
 from atoo import preset_expand
@@ -58,7 +57,7 @@ def library() -> PresetLibrary:
 def plan_naming(*presets, **processing) -> dict:
     """The fixture touringband plan, its first channels naming these
     presets; `processing` is merged into channel 1's processing."""
-    plan = copy.deepcopy(plan_compat.normalise_plan(REAL_PLANS["touringband"]))
+    plan = copy.deepcopy(REAL_PLANS["touringband"])
     for channel, name in zip(plan["channels"], presets):
         channel["processing"]["preset"] = name
     plan["channels"][0]["processing"].update(processing)
@@ -137,6 +136,20 @@ def test_selectors_are_written_before_values_and_switches_last(tmp_path):
     assert ch1.index("/ch/1/dyn/mdl") < ch1.index("/ch/1/dyn/thr") < ch1.index("/ch/1/dyn/on")
 
 
+def test_a_preset_value_that_cannot_be_carried_is_left_out_and_named(tmp_path):
+    """A field the desk's presets do not have, and a value that is not its
+    setting's type, are left out of the plan, each said at WARNING by its
+    own code."""
+    doc = json.loads(KICK_CHN.read_text())
+    doc["ch_data"]["frobnicate"] = 1
+    doc["ch_data"]["dyn"]["thr"] = "loud"
+    (tmp_path / "kick.chn").write_text(json.dumps(doc))
+    plan = plan_naming("Kick In", hpf_hz=None)
+    found = preset_expand.expand_plan(plan, PresetLibrary(tmp_path))
+    assert {"preset.leaf-dropped", "preset.leaf-untyped"} <= set(codes(found))
+    assert "dyn/thr" not in kick(plan)["processing"]["preset_values"]["leaves"]
+
+
 def test_an_aux_strip_carries_only_the_nodes_an_aux_strip_has(library):
     plan = plan_naming("Kick In", hpf_hz=None)
     kick(plan)["bank"] = "aux"
@@ -166,7 +179,7 @@ def test_the_plan_wins_over_the_preset_and_says_so_at_info(library):
     assert values["overridden"]["flt/lcf"] == pytest.approx(40.19342422)
     # ...and the override is said out loud, naming the address and both values.
     note = next(f for f in findings if f.code == "preset.overridden")
-    assert note.severity == "info"
+    assert note.severity == "note"
     assert "flt/lcf preset 40.19342422 -> plan 80.0" in note.message
     assert "eq/1g preset -5.5 -> plan 3.0" in note.message
 
@@ -316,7 +329,7 @@ def test_verify_reports_what_an_expanded_plan_will_write(library):
     preset_expand.expand_plan(plan, library)
     result = verify_plan(plan, presets=library)
     preset = [f for f in result.findings if f.code.startswith("preset.")]
-    assert [f.code for f in preset if f.severity != "info"] == []
+    assert [f.code for f in preset if f.severity not in ("info", "note")] == []
     summary = next(f for f in preset if f.code == "preset.expanded")
     assert "2 channel(s)" in summary.message and "Kick In" in summary.message
 
@@ -409,7 +422,7 @@ def test_apply_writes_the_preset_at_the_processing_stage_and_reads_every_value_b
     assert set(records) == set(preset_targets)
     assert {w.status for w in records.values()} == {"match"}
     assert all(w.readback_value is not None for w in records.values())
-    # Journalled with its type, so undo can put every one of them back.
+    # Journaled with its type, so undo can put every one of them back.
     logged = {w["address"]: w for w in json.loads(journal.read_text())["writes"]}
     assert logged["/ch/1/dyn/ratio"]["value_type"] == "s"
     assert logged["/ch/1/dyn/ratio"]["intended_value"] == "5.0"
@@ -557,7 +570,7 @@ def test_the_setup_page_shows_the_preset_and_how_many_values_it_carries():
     js = (Path(__file__).parents[1] / "atoo" / "web" / "static" / "setup.js").read_text()
     assert "function presetCount(" in js
     assert "preset_values" in js
-    assert '["Preset", p.preset ? esc(p.preset + presetCount(p)) : DASH]' in js
+    # The Preset line as drawn: test_channel_table_dom.py.
 
 
 # ---------------------------------------------------------------------------
@@ -593,7 +606,7 @@ def test_a_channel_tap_on_an_aux_is_carried_as_the_aux_s_equivalent_and_said_at_
     leaves = kick(plan)["processing"]["preset_values"]["leaves"]
     assert leaves["dynsc/tap"] == "BUS"
     [note] = [f for f in findings if f.code == "preset.value-not-on-strip"]
-    assert note.severity == "info"
+    assert note.severity == "note"
     assert "dynsc/tap 'IN' -> 'BUS'" in note.message
 
 

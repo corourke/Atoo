@@ -35,11 +35,10 @@ number past the desk's).
 from __future__ import annotations
 
 import copy
-import csv
-import io
 import re
 
 from atoo import console_facts as facts
+from atoo import sheet_csv
 from atoo.input_list import format_socket, parse_socket_spec
 from atoo.sheets import Refusal, Result
 
@@ -159,17 +158,14 @@ def readers(plan: dict) -> dict[int, list[str]]:
 
 
 def csv_text(rows: list[dict[str, str]]) -> str:
-    out = io.StringIO()
-    writer = csv.DictWriter(out, fieldnames=COLUMNS, lineterminator="\n")
-    writer.writeheader()
-    for row in rows:
-        writer.writerow({column: row.get(column, "") for column in COLUMNS})
-    return out.getvalue()
+    # The one writer every sheet uses: a would-be formula is
+    # written as text.
+    return sheet_csv.write(COLUMNS, rows)
 
 
 def read_rows(text: str) -> list[dict[str, str]]:
-    reader = csv.DictReader(io.StringIO(text.lstrip("﻿")))
-    return [{(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+    reader = sheet_csv.dict_reader(text)
+    return [{sheet_csv.header_name(k): (v or "").strip() for k, v in row.items()}
             for row in reader]
 
 

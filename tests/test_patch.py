@@ -139,7 +139,7 @@ def test_an_object_the_change_adds_satisfies_a_reference_from_another_it_adds():
         channel["bus_sends"] = [{"bus": "Horn Wedge", "mode": "pre", "level_db": 0.0}]
     change_set["add"]["busses"] = {"Horn Wedge": {"destination": {
         "type": "dedicated_output", "label": "Horn Wedge",
-        "socket": {"group": "LCL", "sockets": [5], "stated": True}}}}
+        "patch": {"group": "LCL", "sockets": [5], "stated": True}}}}
     amendment, merge = patch.plan_patch(applied_plan(), patch.validate_change_set(change_set),
                                         occupancy())
     assert not merge.refused and not amendment.blocked
@@ -277,7 +277,9 @@ def test_a_preview_compiles_the_change_reads_the_desk_and_writes_nothing(
     assert _writes(desk) == []
     assert (show / "plan.json").read_bytes() == before
     assert journal_stack.entries(show) == []
-    assert "--save-change-set" in out
+    # The change set it compiled is kept for a --confirm of the same change, outside plan.json and the journals.
+    assert "previews/patch.json" in out
+    assert (show / "previews" / "patch.json").is_file()
 
 
 def test_what_the_model_is_given(tmp_path, desk, model, capsys):
@@ -308,7 +310,8 @@ def test_a_confirmed_patch_writes_journals_the_change_and_leaves_plan_json(
     assert {desk.state[f"/ch/{n}/name"][0] for n in (21, 22, 23)} == {
         "Trumpet", "Trombone", "T.Sax"}
     assert (show / "plan.json").read_bytes() == before
-    assert "plan.json is unchanged -- only a build writes it" in out
+    assert ("plan.json is unchanged: Keep this in the show (`atoo patch --show "
+            f"{show} --promote 1`) puts the change into it and the sheets") in out
     assert "recorded as change 1: Horns for tonight" in out
     [entry] = journal_stack.entries(show)
     assert entry.kind == "patch"
@@ -366,7 +369,7 @@ def test_undo_takes_a_patch_off_like_an_amend(tmp_path, desk, model, capsys):
     assert cli.main(["undo", "--show", str(show), "--console", "198.51.100.9",
                      "--confirm"]) == 0, capsys.readouterr()
     out = capsys.readouterr().out
-    assert "only a build writes it, and that patch did not" in out
+    assert "plan.json left as it is: undo takes the change off the desk only" in out
     for n in (21, 22, 23):
         assert desk.state[f"/ch/{n}/name"][0] != "Trumpet"
     assert (show / "plan.json").read_bytes() == before
@@ -586,23 +589,23 @@ def test_a_full_apply_warns_that_it_replaces_the_changes_on_this_desk(
     assert "WARNING" in err
 
 
-def test_the_warning_points_at_promote_and_names_a_promoted_change(
+def test_the_warning_points_at_promote_and_leaves_out_a_kept_change(
         tmp_path, desk, model, monkeypatch, capsys):
-    """After `patch --promote` the change is in instructions.md, but still
-    not in plan.json until the rebuilt show is built and applied -- so the
-    warning still lists it, and now says it is promoted. Its fix names
-    `atoo patch --promote` as the way to keep a change."""
+    """The warning names `atoo patch --promote` as the way to keep a change; once a change is
+    kept it is in plan.json, so a full apply writes it rather than taking it off, and the
+    warning is gone."""
     show = _bundle(tmp_path)
     assert _patch(show, confirm=True) == 0, capsys.readouterr()
-    assert cli.main(["patch", "--show", str(show), "--promote", "1", "--confirm"]) == 0, \
-        capsys.readouterr()
     _apply_harness(desk, monkeypatch)
     capsys.readouterr()
     cli.main(["apply", "--show", str(show), "--console", "198.51.100.9"])
     err = " ".join(capsys.readouterr().err.split())
-    assert "change 1: Horns for tonight (promoted)" in err
-    assert "1 of them is already promoted into instructions.md" in err
-    assert "atoo patch --promote" in err
+    assert "change 1: Horns for tonight" in err and "atoo patch --promote" in err
+    assert cli.main(["patch", "--show", str(show), "--promote", "1", "--confirm"]) == 0, \
+        capsys.readouterr()
+    capsys.readouterr()
+    cli.main(["apply", "--show", str(show), "--console", "198.51.100.9"])
+    assert "apply.replaces-changes" not in capsys.readouterr().err
 
 
 def test_no_warning_once_an_apply_stands_above_the_changes(

@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from atoo import apply, plan_compat, plan_schema, schema_check
+from atoo import apply, plan_schema, schema_check
 from atoo.apply import apply_plan
 from atoo.verify_plan import SEVERITY_WARNING, verify_plan
 from atoo.webui import _bus_display
@@ -50,7 +50,7 @@ def _bus_col_targets(plan):
 def test_a_bus_colour_name_is_valid_in_the_plan_and_generation_schemas(plan):
     first, _ = _two_busses(plan)
     plan["busses"][first]["color"] = "Purple"
-    assert schema_check.validate(plan_compat.normalise_plan(plan), plan_schema.PLAN_SCHEMA) == []
+    assert schema_check.validate(plan, plan_schema.PLAN_SCHEMA) == []
     bus = {"destination": {"type": "main", "index": 1}, "color": "Purple"}
     assert schema_check.validate(bus, plan_schema.BUS_SCHEMA) == []
     assert schema_check.validate({**bus, "color": 12}, plan_schema.BUS_SCHEMA) != []
@@ -116,13 +116,13 @@ def test_a_known_bus_colour_or_an_explicit_col_draws_no_finding(plan):
 def test_an_old_plan_with_col_or_no_colour_loads_and_applies_unchanged(plan):
     """A plan from before bus `color` existed: `col` alone, or nothing."""
     first, _ = _two_busses(plan)
-    assert schema_check.validate(plan_compat.normalise_plan(plan), plan_schema.PLAN_SCHEMA) == []
+    assert schema_check.validate(plan, plan_schema.PLAN_SCHEMA) == []
     assert _bus_col_targets(plan) == {}, "no colour stated, nothing written"
     assert BUS_CODE not in {f.code for f in verify_plan(plan).findings}
 
     old = copy.deepcopy(plan)
     old["busses"][first]["col"] = 13
-    assert schema_check.validate(plan_compat.normalise_plan(old), plan_schema.PLAN_SCHEMA) == []
+    assert schema_check.validate(old, plan_schema.PLAN_SCHEMA) == []
     assert _bus_col_targets(old) == {f"/bus/{old['busses'][first]['index']}/col": 13}
 
 
@@ -152,6 +152,6 @@ def test_a_retired_bus_colour_name_is_written_and_announced(plan):
     findings = verify_plan(plan).findings
     assert BUS_CODE not in {f.code for f in findings}
     hit = next(f for f in findings if f.code == "bus.colour-alias")
-    assert hit.severity == "info"
+    assert hit.severity == "note"
     assert "'Magenta' is the desk's Pink (11)" in hit.message and first in hit.message
     assert _bus_display(plan)[first]["colour"] == {"index": 11, "name": "Pink", "stated": "Magenta"}

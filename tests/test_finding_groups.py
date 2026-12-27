@@ -9,9 +9,16 @@ that build printed.
 
 from __future__ import annotations
 
+import pytest
+
 from atoo import finding_groups as fg
 from atoo.diagnostics import Diagnostic, Severity, render
 from atoo.verify_plan import VerifyResult
+
+# These tests are about the finding machinery itself, with codes made up for
+# it ("x.y"), so the suite's check that each code has its line in
+# `atoo/finding_codes.py` is off here.
+pytestmark = pytest.mark.usefixtures("unregistered_codes")
 
 
 def _override(n: int, name: str, preset: str, was: float, now: float) -> Diagnostic:
@@ -226,19 +233,19 @@ def test_verify_report_groups_lines_and_keeps_the_counts():
     for f in [_empty("dcas", "DCA", n) for n in ("A", "B", "C")]:
         r.findings.append(f)
     text = r.report()
-    assert text.startswith("0 error(s), 0 warning(s), 3 note(s)")
+    assert text.startswith("0 error(s), 0 warning(s), 3 info")
     assert text.count("(group.empty)") == 1
     assert len(r.findings) == 3
 
 
 def test_apply_warning_lines_group_and_infos_stay_apart():
     lines = [_unstated(n, f"C{n}") for n in range(1, 24)]
-    lines.append("INFO 24 strip(s) set to their main input")
+    lines.append("NOTE 24 strip(s) set to their main input")
     lines.append("channel 30 ('X'): unrecognized bank 'zz' -- treated as 'ch'")
     assert fg.group_lines(lines) == [
         "ch 1-23 (23 channels): patch socket was not stated in the input list and was "
         "assigned during generation -- verify before trusting this write",
-        "INFO 24 strip(s) set to their main input",
+        "NOTE 24 strip(s) set to their main input",
         "channel 30 ('X'): unrecognized bank 'zz' -- treated as 'ch'",
     ]
     # A single line is printed exactly as it was.

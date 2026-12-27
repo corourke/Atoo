@@ -52,7 +52,7 @@ def reset_records(result):
 
 
 def note(result) -> str:
-    [line] = [w for w in result.warnings if w.startswith("INFO reset to initialized")]
+    [line] = [w for w in result.warnings if w.startswith("NOTE reset to initialized")]
     return line
 
 
@@ -433,7 +433,7 @@ def test_the_plans_tags_merge_into_the_initialized_value_not_the_old_show():
 
 
 # ======================================================================
-# Journalled, and reversed by undo
+# Journaled, and reversed by undo
 # ======================================================================
 
 
@@ -486,7 +486,7 @@ def test_church_full_round_trip_reset_is_idempotent_and_undone(tmp_path):
     # What is left is a leaf the desk did not have before, or one whose
     # prior could not be read as the kind of control the initialized
     # model has (a bus compressor's `rel` reading AUTO under another model):
-    # journalled with no prior, so undo restores its selector and not it.
+    # journaled with no prior, so undo restores its selector and not it.
     assert left
     assert all(a not in before or rows[a]["prior_value"] is None for a in left), sorted(
         a for a in left if a in before and rows[a]["prior_value"] is not None)
@@ -606,7 +606,7 @@ def test_apply_dry_run_previews_the_reset(tmp_path, monkeypatch, capsys):
 def test_preflight_note_for_a_model_with_a_capture():
     code, text = init.preflight_note(json.loads(SIXPIECE.read_text()), "wing-compact")
     assert code == "apply.init"
-    assert text.startswith("INFO before writing the plan, a full apply resets the desk to the "
+    assert text.startswith("NOTE before writing the plan, a full apply resets the desk to the "
                            "WING Compact's initialized state")
     assert "--no-init" in text and "at the very most" in text
 

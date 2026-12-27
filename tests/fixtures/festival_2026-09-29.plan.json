@@ -3500,7 +3500,8 @@
       "error_count": 0,
       "warning_count": 0,
       "note_count": 2,
-      "summary": "OK"
+      "summary": "OK",
+      "info_count": 0
     },
     "critic_findings": [
       {
@@ -3563,9 +3564,10 @@
     "verify_findings": {
       "errors": [],
       "warnings": [],
-      "info": [
+      "info": [],
+      "note": [
         {
-          "severity": "info",
+          "severity": "note",
           "code": "inferred.output-index",
           "message": "Main index set to 1 -- the plan left it out; decided by Atoo's fallback rule: its name, 'Main 1', states slot 1",
           "where": "outputs[Main 1]",
@@ -3573,7 +3575,7 @@
           "fix": "if that is the wrong strip, number it in the conventions (\"Main 2\", \"Matrix 3\") and rebuild"
         },
         {
-          "severity": "info",
+          "severity": "note",
           "code": "inferred.output-index",
           "message": "Matrix index set to 1 -- the plan left it out; decided by Atoo's fallback rule: its name, 'Matrix 1', states slot 1",
           "where": "outputs[Matrix 1]",
@@ -3584,42 +3586,42 @@
     },
     "build_findings": [
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.channels-numbered",
         "message": "channels numbered in the order the reply listed them: ch 1-38",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sockets-chosen",
         "message": "LCL: the reply chose the group, code the next free socket in channel order -- Kick LCL 1, Snare LCL 2, HiHat LCL 3, Tom1 LCL 4, Tom2 LCL 5, Tom3 LCL 6, Tom4 LCL 7, OH L LCL 8, OH R LCL 9, Pads LCL 10, PERC 1 LCL 11, PERC2 LCL 12, BassDI LCL 13, BassMic LCL 14, EG 1 LCL 15, EG 2 LCL 16, AC Guit 1 LCL 17, AC GUIT 2 LCL 18, Keys 1 LCL 19, Keys 2 LCL 20, Horns 1 LCL 21, Horns 2 LCL 22, Strings 1 LCL 23, Strings 2 LCL 24",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sockets-chosen",
         "message": "A: the reply chose the group, code the next free socket in channel order -- VOX 1 AES50-A 1, VOX 2 AES50-A 2, VOX 3 AES50-A 3, VOX 4 AES50-A 4, VOX 5 AES50-A 5, HOST AES50-A 6",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sockets-chosen",
         "message": "USB: the reply chose the group, code the next free socket in channel order -- T DRUMS USB 1, T Bass USB 2, T Keys USB 3, T Elec Guit USB 4, T Ac Guit USB 5, T Strings USB 6, T VOX/FX USB 7, T Click/Guide USB 8",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.colours-applied",
         "message": "colour applied from the reply's category map by each input-list row's category: drums -> Red (12: Kick, Snare, HiHat, Tom1, Tom2, Tom3, Tom4, OH L, OH R, Pads, PERC 1, PERC2); bass -> Blue (2: BassDI, BassMic); guitars -> Magenta (4: EG 1, EG 2, AC Guit 1, AC GUIT 2); keys -> Cyan (2: Keys 1, Keys 2); horns -> Orange (2: Horns 1, Horns 2); strings -> Orange (2: Strings 1, Strings 2); vocals -> Green (5: VOX 1, VOX 2, VOX 3, VOX 4, VOX 5); tracks -> Yellow (8: T DRUMS, T Bass, T Keys, T Elec Guit, T Ac Guit, T Strings, T VOX/FX, T Click/Guide); speech -> Purple (1: HOST)",
         "where": "plan",
         "source": "build"
       },
       {
-        "severity": "info",
+        "severity": "note",
         "code": "reply.sends-expanded",
         "message": "each channel's bus_sends written from the busses' sender lists (206 sends): MON1 <- 37 of 38; MON2 <- 37 of 38; MON3 <- 37 of 38; MON4 <- 37 of 38; Drums <- 12 of 38; Drums Comp <- 12 of 38; Vocals <- 5 of 38; Keys <- 2 of 38; Horns <- 2 of 38; Strings <- 2 of 38; VOX Reverb <- 5 of 38; VOX Delay <- 5 of 38; Snare Verb <- 1 of 38; INST Reverb <- 12 of 38",
         "where": "plan",

@@ -2,6 +2,26 @@
 
 What changed in each release, newest first.
 
+## 0.4.0 -- 2026-12-27
+
+A new show can be started entirely in the page, every change to a plan can be backed out, and the web page and Watch are safer to leave running on a venue network.
+
+- **Start a show in the page.** After **New show...**, step 02's **New file** makes `input.csv` with its columns and no rows, and **+ Add row** types the list. Step 04 gains optional **Busses** and **Outputs** cards with **New file**, which become the editable tables; with no plan yet, **Save** writes the sheet only and a build lays it on. A list with columns and no rows is an INFO, not an error. A column Atoo does not read (`Desc`, `Mic`, `Stand`) is named in a NOTE on step 02 and in the build, so a column meant as `model` is noticed. Input-list headers match without regard to case, and `phantom` accepts `yes` and `no`.
+- **Build Changes.** A Save in step 04's tables is instant and needs no model. **Build Changes** then asks the model what your conventions give only the rows you saved, previews them with the spillover (every bus, DCA or mute group that gains them) and what keeping them writes, and **Keep in plan.json** writes it. A change that would move something you did not touch is refused whole, and says what would move. `atoo build-changes` does the same from a terminal.
+- **A way back for every write to `plan.json`.** A rebuild, a Save in the tables, Build Changes, **Keep this in the show** on Apply, and `atoo presets --expand` each keep the plan they replace as `plan.previous.json`, say what changed against it, strip by strip, and offer **Back out**. The plan records how it was made (`made_from`), and **Rebuild Plan** says what it discards. `atoo save` lays sheets edited in another program onto the plan.
+- **Keep this in the show.** A patched change can be kept: the Patch preview offers to put it into `plan.json` and every sheet it touches, so the next rebuild does not lose it.
+- **Four levels of finding.** **NOTE** joins ERROR, WARNING and INFO for a decision Atoo made and says, where your files were silent. The critic's findings are INFO under **Advice**; a line you quoted that is still missing stays a WARNING. A non-ASCII name is written with plain letters, said at NOTE. Every finding has a code with its meaning on one generated page ([Finding codes](docs/user/finding-codes.md)).
+- **`--intent` carries out more of what the conventions state.** A stated order of channels within a category, and the members a bus, DCA or mute group line names, are laid out by Atoo's code. A socket stated in words (`A20`, `SB A 3`, "the left stage box") is read the same way by every part that reads a sentence, and a patch column of `A20` or `SB A 3` is an AES50 socket.
+- **Patch.** The preview shows only the change; its findings go to Findings, once, and its tiles open a **Detail** with each value now and after. A refused preview says why and what it would have written. `patch --confirm` writes the change set its preview compiled. `OFF` unpatches a channel, a removed output is switched off, and `--show` finds a show by name.
+- **Outputs.** `outputs.csv` carries the monitors as rows (`Monitor 1` the phones, `Monitor 2` the monitor speakers) with what each listens to. The Outputs table splits a run that an edit breaks. The phones Matrix needs no socket, and a channel that is broadcast only is a NOTE. Two busses the desk names alike are told apart.
+- **Apply.** Preview names a channel the desk names on its input socket. Readback compares values by unit, and an apply that loses the desk or is stopped files what landed, so Undo reverses it.
+- **Watch** says the desk is not answering (`W006`, one ERROR) instead of ALL OK, and the page refuses an unreachable desk. Stop then Start leaves one loop reading the desk, and the page's findings log and each tab's queue are bounded. The OSC client takes answers from the desk only, and Watch and Capture say when what answered is not the desk expected.
+- **Safer on a network.** The web page's write controls answer only the laptop it runs on; another computer opened with `--host` can watch, read-only, and nothing else. A request body is capped at 4 MB, the page escapes quotes and markup in what it draws, show files are written whole (a write that fails leaves the old file), and a capture is all or nothing.
+- **Model providers.** A model call is retried once before the reply starts, has one timeout, and reports a stream that ended early as that, not as a short reply.
+- **Plans from before.** A plan written with the old per-output `socket` key gets a plain ERROR saying to rebuild it; Atoo no longer reads the old form.
+- **Build's page.** The input list has no Skip box and has a **Print** page. A Plan row's Remove removes the input-list row and no longer adds a blank one. A Save goes one at a time. Wording is American throughout ("color", "journaled").
+- **The guide** says plainly that Watch checks the desk against the show's plan, and what the plan, the sheets and a capture are each for.
+
 ## 0.3.0 -- 2026-11-03
 
 Let the model say less: with `--intent` the model states only what your files leave open and Atoo's own code builds the rest, which is what lets a local model through Ollama build a show. **Every local model is experimental; Claude is the recommended default.**

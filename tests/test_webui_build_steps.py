@@ -22,6 +22,7 @@ the packaged one (as `test_demo_show.py` does), so nothing under
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -318,5 +319,239 @@ def test_a_read_only_show_draws_text_and_a_writable_one_still_saves(served, show
             for control in ("#change-conventions", "#new-conventions", "#change-input-list",
                             "#change-instructions", "#plan-browse-btn", "#conv-example-insert"):
                 assert not page.evaluate(VISIBLE, control), control
+        finally:
+            browser.close()
+
+
+@pytest.fixture
+def served_with_plan(home, demo_copy):
+    """A writable show with a plan (a copy of the packaged demo's files, as
+    a show of its own, not the read-only Demo), served for a real browser."""
+    uvicorn = pytest.importorskip("uvicorn")
+    show = home / "shows" / "with-plan"
+    shutil.copytree(webui.DEMO_SHOW_DIR, show)
+    (home / "conventions.md").write_text("## Inputs\n- Patch in list order.\n")
+    app = create_app(initial_bundle=str(show),
+                     initial_conventions=str(home / "conventions.md"),
+                     initial_plan=json.loads((show / "plan.json").read_text()),
+                     initial_plan_path=str(show / "plan.json"))
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the test server did not start")
+    yield f"http://127.0.0.1:{port}/"
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+def test_step_04s_remove_button_removes_the_row_it_is_on(served_with_plan):
+    """Step 04's ✕ on an Input row removes step 02's row, once. It clicked
+    step 02's first button in the cell, Insert, and so added a blank row
+    instead ("Clicking the Delete icon on a Plan row
+    does nothing")."""
+    served = served_with_plan
+    sync_api, chromium = _chromium()
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(served)
+            page.wait_for_selector("#input-rows tr", state="attached")
+            _open_step(page, "plan")
+            page.wait_for_selector("[data-input-remove]", state="attached")
+            rows = page.locator("#input-rows tr")
+            before = rows.count()
+            key = page.locator("[data-input-remove]").first.get_attribute("data-input-remove")
+            name = page.locator(f'#input-rows tr[data-key="{key}"] [data-col="name"]').input_value()
+            assert name
+            page.locator("[data-input-remove]").first.dispatch_event("click")
+            page.wait_for_function(f"n => document.querySelectorAll('#input-rows tr').length === n",
+                                   arg=before - 1)
+            assert page.locator(f'#input-rows tr[data-key="{key}"]').count() == 0
+            names = [n.input_value() for n in page.locator('#input-rows [data-col="name"]').all()]
+            assert name not in names and "" not in names
+            assert not errors, errors
+        finally:
+            browser.close()
+
+
+def test_step_02s_remove_button_is_found_by_its_class(client):
+    shell = client.get("/static/shell.js").text
+    assert 'remove.className = "btn-icon remove-row-btn";' in shell
+    assert 'querySelector(".remove-row-btn")' in shell
+    assert 'querySelector(".col-remove button")' not in shell
+
+
+@pytest.fixture
+def served_new_show(home):
+    """A show just made with New show...: an empty bundle folder, no files."""
+    uvicorn = pytest.importorskip("uvicorn")
+    empty = home / "shows" / "newshow"
+    empty.mkdir(parents=True)
+    (home / "conventions.md").write_text("## Inputs\n- Patch in list order.\n")
+    app = create_app(initial_bundle=str(empty),
+                     initial_conventions=str(home / "conventions.md"))
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port,
+                                           log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    for _ in range(100):
+        if server.started:
+            break
+        time.sleep(0.05)
+    else:
+        pytest.fail("the test server did not start")
+    yield f"http://127.0.0.1:{port}/", empty
+    server.should_exit = True
+    thread.join(timeout=5)
+
+
+def test_a_new_show_starts_its_input_list_by_typing_it(served_new_show):
+    """New show... made a folder with nothing in it, and step 02 had only
+    Change file (copy one in): no way to type the list, though the user guide
+    says to press + Add row. Step 02's New file makes input.csv with its
+    columns and no rows; + Add row then Save puts the first input in it."""
+    url, show = served_new_show
+    sync_api, chromium = _chromium()
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.goto(url)
+            _open_step(page, "input-list")
+            # Nothing there yet: the empty message offers the file, and so
+            # does the tile; there is no table to add a row to.
+            assert page.evaluate(VISIBLE, "#new-input-list")
+            assert page.evaluate(VISIBLE, "#input-create-btn")
+            assert not page.evaluate(VISIBLE, "#input-add-row")
+            assert not (show / "input.csv").exists()
+
+            page.click("#input-create-btn")
+            page.wait_for_selector("#input-create-btn", state="hidden")
+            header = (show / "input.csv").read_text().splitlines()
+            assert header and header[0].startswith("channel,patch,name,category,type")
+            assert len(header) == 1
+            # The file is there, so New file is gone and the table is not.
+            assert not page.evaluate(VISIBLE, "#new-input-list")
+            page.wait_for_selector("#input-add-row", state="visible")
+            # A list with its columns and no rows is how a new one starts, not
+            # a fault: an INFO in the dock, never a red ERROR that blocks.
+            page.wait_for_selector("text=has its columns and no rows yet")
+            text = page.evaluate("() => document.body.innerText")
+            assert "BLOCKED" not in text
+            assert "has a header but no data rows" not in text
+            assert "This input list has no rows. + Add row, then Save." in text
+
+            page.click("#input-add-row")
+            row = page.locator("#input-rows tr").last
+            row.locator('[data-col="name"]').fill("Kick")
+            row.locator('[data-col="category"]').fill("drums")
+            row.locator('[data-col="type"]').fill("Mic")
+            page.wait_for_selector("#input-save-btn:not([disabled])")
+            page.click("#input-save-btn")
+            page.wait_for_selector("#input-save-btn", state="hidden")
+            saved = (show / "input.csv").read_text()
+            assert "Kick" in saved and "drums" in saved
+        finally:
+            browser.close()
+
+
+def test_a_new_show_starts_busses_and_outputs_before_any_plan(served_new_show):
+    """A show with no plan had nowhere to type a bus or an output: step 04's
+    tables are drawn from a plan. Step 04 now offers each sheet as a card with
+    New file, then as the same editable table; Save writes the sheet only."""
+    url, show = served_new_show
+    sync_api, chromium = _chromium()
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1100})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(url)
+            _open_step(page, "plan")
+            page.wait_for_selector("#desk-sheets:not([hidden])")
+            assert page.evaluate(VISIBLE, '[data-new-sheet="bus-sheet"]')
+            assert page.evaluate(VISIBLE, '[data-new-sheet="outputs-sheet"]')
+            assert not (show / "busses.csv").exists()
+
+            # Busses: New file, then a row typed in the table, then Save.
+            page.click('[data-new-sheet="bus-sheet"]')
+            page.wait_for_selector("#plan-busses-table, #desk-busses-block table")
+            assert (show / "busses.csv").read_text().startswith("bus,name,role,width")
+            assert not page.evaluate(VISIBLE, '[data-new-sheet="bus-sheet"]')
+            assert page.evaluate(VISIBLE, '[data-new-sheet="outputs-sheet"]')
+            page.click("[data-bus-add]")
+            name = page.locator('#desk-sheets-render [data-bus-col="name"]').first
+            name.fill("Choir Wedge")
+            # Typing a cell does not lose the cursor to the redraw.
+            assert page.evaluate("() => document.activeElement.dataset.busCol") == "name"
+            page.locator('#desk-sheets-render [data-bus-col="role"]').first.select_option("monitor")
+            page.wait_for_selector("[data-bus-save]:not([disabled])")
+            page.click("[data-bus-save]")
+            page.wait_for_selector("text=There is no plan.json to update yet")
+            assert "Choir Wedge" in (show / "busses.csv").read_text()
+            assert not (show / "plan.json").exists()
+
+            # Outputs: the same.
+            page.click('[data-new-sheet="outputs-sheet"]')
+            page.wait_for_selector("[data-out-add]")
+            assert (show / "outputs.csv").read_text() == "output,source,notes\n"
+            page.click("[data-out-add]")
+            page.locator('#desk-sheets-render [data-out-col="output"]').first.fill("LCL 5")
+            page.locator('#desk-sheets-render [data-out-col="source"]').first.fill("Bus 7")
+            page.wait_for_selector("[data-out-save]:not([disabled])")
+            page.click("[data-out-save]")
+            page.wait_for_selector("[data-out-save]", state="hidden")
+            assert "LCL 5" in (show / "outputs.csv").read_text()
+            assert not (show / "plan.json").exists()
+            assert errors == []
+        finally:
+            browser.close()
+
+
+def test_a_planless_show_that_has_its_sheets_draws_them_as_tables_after_a_reload(served_new_show):
+    """Reload on a show with no plan.json but a busses.csv and an outputs.csv
+    on disk: the cards were drawn before the sheets arrived, and are drawn
+    again when they do -- as the tables, not as Not started with a New file
+    that would be refused."""
+    url, show = served_new_show
+    (show / "busses.csv").write_text(
+        "bus,name,role,width,sources,tap,outputs,fx,preset,dca,mute_group,label,notes\n"
+        "7,Choir Wedge,monitor,mono,,,LCL 5,,,,,,\n")
+    (show / "outputs.csv").write_text("output,source,notes\nLCL 5,Bus 7,choir wedge\n")
+    sync_api, chromium = _chromium()
+    with sync_api.sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=chromium)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1100})
+            errors = []
+            page.on("pageerror", lambda e: errors.append(str(e)))
+            page.goto(url)
+            _open_step(page, "plan")
+            page.wait_for_selector("#desk-sheets:not([hidden])")
+            page.wait_for_selector("#desk-sheets-render [data-bus-add]")
+            page.wait_for_selector("#desk-sheets-render [data-out-add]")
+            assert not page.evaluate(VISIBLE, "[data-new-sheet]")
+            assert page.locator('#desk-sheets-render [data-bus-col="name"]').first \
+                .input_value() == "Choir Wedge"
+            assert page.locator('#desk-sheets-render [data-out-col="output"]').first \
+                .input_value() == "LCL 5"
+            # And a second reload says the same.
+            page.reload()
+            _open_step(page, "plan")
+            page.wait_for_selector("#desk-sheets-render [data-bus-add]")
+            assert not page.evaluate(VISIBLE, "[data-new-sheet]")
+            assert errors == []
         finally:
             browser.close()

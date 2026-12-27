@@ -509,7 +509,7 @@ def test_a_new_bus_is_in_scope_but_existing_sends_into_it_are_not():
     plan = amended_plan()
     plan["busses"]["Horn Wedge"] = {
         "destination": {"type": "dedicated_output", "label": "Horn Wedge",
-                        "socket": {"group": "LCL", "sockets": [5], "stated": True}},
+                        "patch": {"group": "LCL", "sockets": [5], "stated": True}},
         "fader": {"fader_db": -144, "muted": None},
         "dca": [], "mute_group": [], "description": "", "provenance": "",
         "index": 13, "mono": True,
@@ -543,7 +543,7 @@ def test_delay_speakers_get_their_socket_without_the_run_of_main_1():
     plan = amended_plan()
     plan["outputs"]["Delay Speakers"] = {
         "kind": "matrix", "index": 3,
-        "sockets": [{"group": "LCL", "sockets": [5, 6], "stated": True}],
+        "patches": [{"group": "LCL", "sockets": [5, 6], "stated": True}],
         "description": "", "provenance": "",
         "fed_by": {"type": "main", "index": 1},
     }
@@ -561,7 +561,7 @@ def test_a_new_output_on_an_internal_object_already_in_use_gets_only_the_socket(
     plan = amended_plan()
     plan["outputs"]["FOH Spare"] = {
         "kind": "main", "index": 1,
-        "sockets": [{"group": "LCL", "sockets": [6], "stated": True}],
+        "patches": [{"group": "LCL", "sockets": [6], "stated": True}],
         "description": "", "provenance": "",
     }
     amendment = plan_amendment(applied_plan(), plan, occupancy())
@@ -576,7 +576,7 @@ def test_a_new_output_cannot_take_a_socket_the_applied_plan_already_routes():
     plan = amended_plan()
     plan["outputs"]["FOH Spare"] = {
         "kind": "main", "index": 2,
-        "sockets": [{"group": "LCL", "sockets": [3], "stated": True}],
+        "patches": [{"group": "LCL", "sockets": [3], "stated": True}],
         "description": "", "provenance": "",
     }
     amendment = plan_amendment(applied_plan(), plan, occupancy())

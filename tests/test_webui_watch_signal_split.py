@@ -117,7 +117,7 @@ def test_the_page_draws_the_split_and_drops_it(home, demo_copy, monkeypatch):
                 assert "R012" in row.inner_text()
                 assert 'CH 1 "Kick" reaches MAIN 1 three times: directly; through BUS 1' in row.inner_text()
                 asked = page.locator("#alert-body tr", has_text="Signal split asked for").first
-                assert "INFO" in asked.inner_text().upper()
+                assert "NOTE" in asked.inner_text().upper()
                 page.wait_for_function(
                     "!/reaches MAIN 1 three times/.test(document.getElementById('alert-body').innerText)",
                     timeout=30000)

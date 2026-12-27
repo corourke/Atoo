@@ -88,7 +88,7 @@ def test_a_channel_insert_goes_in_the_row_notes_and_the_plan(church):
     """The input list has no fx column, so the row's notes say
     it; the plan holds it on the channel, which Apply writes back."""
     row = next(r for r in church.input_rows if r["channel"] == "17")
-    assert row["notes"] == "Inserts: GEQ (FX9, preins)"
+    assert row["notes"] == "Inserts: GEQ (FX9, preins). A preset that carries them keeps them."
     ch17 = next(c for c in church.plan["channels"] if (c["bank"], c["channel"]) == ("ch", 17))
     assert [(i["point"], i["model"], i["engine"]) for i in ch17["inserts"]] == [
         ("preins", "GEQ", 9)]
@@ -151,7 +151,7 @@ def test_what_the_plan_cannot_hold_yet_is_said(church):
 def test_the_sends_are_in_the_plan_on_their_source(church):
     """An earlier change piece 2: a channel's send to a Matrix, a bus's to a bus, and
     every Matrix feed, with its tap, on the source."""
-    from atoo import plan_compat
+    from atoo import plan_outputs
 
     by_channel = {c["channel"]: c for c in church.plan["channels"] if c["bank"] == "ch"}
     assert by_channel[9]["matrix_sends"] == [
@@ -162,7 +162,7 @@ def test_the_sends_are_in_the_plan_on_their_source(church):
         {"matrix": "KEYS IEM", "mode": "pre", "level_db": None}]
     assert {"matrix": "Main PA", "mode": "post", "level_db": None} in \
         church.plan["outputs"]["Main"]["matrix_sends"]
-    feeds = plan_compat.matrix_feeds(church.plan)
+    feeds = plan_outputs.matrix_feeds(church.plan)
     assert [key for _kind, key, _mode in feeds["DRUMS IEM"]] == [
         "DR PAD", "Kick", "Snare", "Snare Btm", "Tom", "Floor", "OH A", "OH B", "High Hat"]
     assert sorted(kind for kind, _key, _mode in feeds["MON SPKRS"]) == ["channel", "channel", "main"]
@@ -210,7 +210,7 @@ def test_watching_the_captured_show_raises_nothing_above_info(church, church_sta
     report = out.getvalue()
     assert status == 0, report
     assert "warning" not in report.split("\n")[1], report
-    assert "[INFO] R013 Signal Split Asked For" in report
+    assert "[NOTE] R013 Signal Split Asked For" in report
 
 
 def test_a_captured_plan_leaves_mutes_to_the_desk(church, church_state):
@@ -433,5 +433,5 @@ def test_where_the_desk_held_each_name_is_recorded(church):
 
 def test_verify_says_the_mix_is_left_to_the_desk(church):
     result = verify_plan(church.plan, parse_input_list(church.input_csv()))
-    assert "capture.mix-left-to-desk" in {f.code for f in result.infos}
+    assert "capture.mix-left-to-desk" in {f.code for f in result.notes}
     assert not {"inferred.send-level", "inferred.send-mode"} & {f.code for f in result.infos}

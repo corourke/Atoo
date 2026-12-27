@@ -11,8 +11,21 @@ like an error the engineer could fix in their own prose.
 
 Everything now produces `Diagnostic` and is rendered by `render()`.
 
-Severity is flat -- ``error`` / ``warning`` / ``info``, and that is
-the whole list. A
+Severity is flat -- ``error`` / ``warning`` / ``info`` / ``note``, and
+that is the whole list (the use cases' principle 4, decided
+with the maintainer 2026-11-05):
+
+* ``error``: a physical setting that cannot work;
+* ``warning``: a real problem on the desk now;
+* ``info``: something that might need to go back into the plan, or be
+  checked -- the desk differs from the plan, a send or route the plan does
+  not have, a sheet saved and not yet applied;
+* ``note``: a decision Atoo made and announces (a build's, a Save's, a
+  Capture's, a Patch's choices; presets expanded; what a full apply
+  resets), and every other low-priority finding (coverage, context). A
+  note never asks for anything.
+
+A
 "limitation" is not a fifth severity, it is a warning (decided
 2026-09-19). A fourth,
 ``critical``, existed from the start until 2026-09-23 and was dropped for the
@@ -36,6 +49,16 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
+#: Turned on by the test suite (`tests/conftest.py`): a `Diagnostic` whose
+#: code `finding_codes` does not know raises `UnregisteredCode`, so the test
+#: that reached it fails and the code gets its line on the public page.
+#: Off in a real run, where the code is used as it is and nothing is said.
+REQUIRE_REGISTERED_CODES = False
+
+
+class UnregisteredCode(ValueError):
+    """A finding code with no entry in `atoo/finding_codes.py`."""
+
 
 class Severity(str, Enum):
     """Flat severity, ordered worst-first by `SEVERITY_ORDER`.
@@ -49,6 +72,7 @@ class Severity(str, Enum):
     ERROR = "error"
     WARNING = "warning"
     INFO = "info"
+    NOTE = "note"
 
     __str__ = str.__str__
 
@@ -57,27 +81,27 @@ SEVERITY_ORDER = {
     Severity.ERROR: 0,
     Severity.WARNING: 1,
     Severity.INFO: 2,
+    Severity.NOTE: 3,
 }
 
-# What a human sees at the head of a rendered block. "NOTE" rather than
-# "INFO" for the quiet one, matching the mock-up.
+def severity_names() -> list[str]:
+    """The severities' names, worst first, as `SEVERITY_ORDER` ranks them:
+    what the page's scripts read (`atoo ui`'s startup data), so none keeps
+    a copy of the ladder."""
+    return [s.value for s in sorted(SEVERITY_ORDER, key=SEVERITY_ORDER.__getitem__)]
+
+
+# What a human sees at the head of a rendered block: each level its own
+# word. (When there were three levels, the quiet one was printed "NOTE".)
 SEVERITY_LABEL = {
     Severity.ERROR: "ERROR",
     Severity.WARNING: "WARNING",
-    Severity.INFO: "NOTE",
+    Severity.INFO: "INFO",
+    Severity.NOTE: "NOTE",
 }
 
 _LABEL_WIDTH = max(len(label) for label in SEVERITY_LABEL.values()) + 2
 _INDENT = " " * _LABEL_WIDTH
-
-
-# The default tracker for "Atoo can't represent this yet" on the
-# deterministic compile path, which is being retired. That is the
-# right one rather than an older issue that asked for the compiler to
-# consume the IR's richer membership and was closed not-planned in favour
-# of `--strategy generate`, so every drop below is a symptom of the path
-# being retired, not of a gap anyone intends to fill.
-COMPILE_PATH_ISSUE = 29
 
 
 def coerce_severity(value: Severity | str) -> Severity:
@@ -116,6 +140,15 @@ class Diagnostic:
     source: str = ""             # which layer produced it ("extraction", "critic", "audit", ...)
     line: str = ""               # the verbatim source line, when there is one
 
+    def __post_init__(self) -> None:
+        if REQUIRE_REGISTERED_CODES:
+            from atoo import finding_codes
+
+            if not finding_codes.is_registered(self.code):
+                raise UnregisteredCode(
+                    f"{self.code!r} has no entry in atoo/finding_codes.py: add it there, "
+                    "with what it means, and regenerate the finding-codes page")
+
     # ---- named constructors, one per layer's calling convention ----
 
     @classmethod
@@ -143,65 +176,6 @@ class Diagnostic:
             category=category,
             addresses=tuple(addresses),
             source="audit",
-        )
-
-    @classmethod
-    def convention(
-        cls,
-        severity: Severity | str,
-        section: str,
-        line: str,
-        message: str,
-        code: str = "conventions.unparsed",
-        where: str | None = None,
-        **kw,
-    ) -> "Diagnostic":
-        """`conventions.py`'s (severity, section, line, message) shape.
-
-        `section`/`line` provenance is load-bearing -- it is what
-        surfaced the two hidden plan-changing drops -- so it is kept
-        rather than flattened into the message. `where` defaults to the
-        section and is overridden only where the section name isn't what
-        a reader should be shown (preamble prose).
-        """
-        return cls(
-            severity=coerce_severity(severity),
-            code=code,
-            message=message,
-            where=section if where is None else where,
-            category=section,
-            line=line,
-            source="conventions",
-            **kw,
-        )
-
-    @classmethod
-    def dropped(
-        cls,
-        area: str,
-        detail: str,
-        *,
-        issue: int | None = COMPILE_PATH_ISSUE,
-        code: str = "conventions.detail-dropped",
-    ) -> "Diagnostic":
-        """Something the rules IR stated that the compiler's narrower
-        shape cannot carry (`ai_conventions.DroppedDetail`).
-
-        This is the category the Diagnostic type was introduced to separate out: it is
-        *not* the engineer's mistake, and no amount of editing their
-        conventions file will fix it. It is a warning like any other now
-        (a limitation is not its own severity), but it
-        carries `issue`, which is what makes the renderer say so out
-        loud instead of letting it sit in a bullet list next to genuine
-        user error.
-        """
-        return cls(
-            severity=Severity.WARNING,
-            code=code,
-            message=detail,
-            where=area,
-            issue=issue,
-            source="conventions-adapter",
         )
 
     # ---- accessors the older names still reach for ----
@@ -409,7 +383,8 @@ def render(diagnostics, *, width: int = 78, heading: str | None = None,
 
 
 def summary_line(diagnostics) -> str:
-    """"2 error(s), 1 warning(s), 3 note(s)" -- or "" when there's nothing.
+    """"2 error(s), 1 warning(s), 1 info, 3 note(s)" -- or "" when there's
+    nothing.
 
     Counted by severity rather than a single total, because the total was
     exactly what hid the two plan-changing drops inside a count of 25.
@@ -424,8 +399,10 @@ def summary_line(diagnostics) -> str:
     for sev, noun in (
         (Severity.ERROR, "error"),
         (Severity.WARNING, "warning"),
-        (Severity.INFO, "note"),
+        (Severity.INFO, "info"),
+        (Severity.NOTE, "note"),
     ):
         if counts[sev]:
-            parts.append(f"{counts[sev]} {noun}(s)")
+            parts.append(f"{counts[sev]} {noun}" if sev is Severity.INFO
+                         else f"{counts[sev]} {noun}(s)")
     return ", ".join(parts)

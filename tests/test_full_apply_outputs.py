@@ -60,7 +60,7 @@ def full_apply(plan: dict, desk, *, dry_run: bool = False, initialize: bool = Tr
 
 
 def output_notes(result) -> list[str]:
-    return [w for w in result.warnings if "output" in w and w.startswith("INFO")]
+    return [w for w in result.warnings if "output" in w and w.startswith("NOTE")]
 
 
 # ---- what the plan leaves unpatched --------------------------------------
@@ -126,7 +126,7 @@ def test_a_full_apply_disconnects_them_and_keeps_the_plans_outputs():
     assert [out_grp(desk, "LCL", n) for n in range(3, 9)] == ["OFF"] * 6
     assert [out_grp(desk, "LCL", n) for n in (1, 2)] == ["MAIN", "MAIN"]
     [note] = output_notes(result)
-    assert note.startswith("INFO output LCL 3-8: ")
+    assert note.startswith("NOTE output LCL 3-8: ")
 
 
 def test_it_does_so_without_the_reset_too():
@@ -193,7 +193,7 @@ def test_apply_confirm_leaves_the_audit_with_nothing_to_say_about_the_outputs(cl
     desk, plan = cli_desk
     assert run(plan, "--confirm") == 0
     err = capsys.readouterr().err
-    assert "INFO output LCL 3-8" in err
+    assert "NOTE output LCL 3-8" in err
     assert [out_grp(desk, "LCL", n) for n in range(3, 9)] == ["OFF"] * 6
 
     code = cli.main(["audit", "--plan", str(plan), "--console", HOST, "--no-progress"])
@@ -207,7 +207,7 @@ def test_an_apply_that_is_only_previewed_changes_nothing_and_names_them(cli_desk
     desk, plan = cli_desk
     assert run(plan) == 0
     captured = capsys.readouterr()
-    assert "INFO output LCL 3-8" in captured.err
+    assert "NOTE output LCL 3-8" in captured.err
     assert not desk.writes
 
 

@@ -89,6 +89,10 @@ def build(replies, conventions=CONVENTIONS, **kw):
 
 
 GOOD = {"intent-categories": STEP1, "intent-buses": STEP2, "intent-outputs": STEP3}
+#: The same show with the Strings Wedge's members left unstated: code then has nothing of its own to
+#: set them from (`with_stated_members`), and the reply's members, good or bad, are what is tested.
+UNSTATED_WEDGE = CONVENTIONS.replace("- Strings Wedge: the strings and Hollis Vox, pre-fader, on LCL 5.",
+                                     "- Strings Wedge: pre-fader, on LCL 5.")
 
 
 def channel(plan, name):
@@ -191,12 +195,12 @@ def test_a_member_category_no_channel_carries_keeps_the_bus_as_the_single_call_d
     from atoo.ai_provider import FakeProvider
     wedge = {**STEP2["ops"][0], "members": {"categories": ["fiddles"]}}
     bad_step2 = {**STEP2, "ops": [wedge, STEP2["ops"][1]]}
-    steps_plan, provider, steps_infos, trace = build({**GOOD, "intent-buses": bad_step2})
+    steps_plan, provider, steps_infos, trace = build({**GOOD, "intent-buses": bad_step2}, conventions=UNSTATED_WEDGE)
     assert [c["label"] for c in provider.calls] == ["intent-categories", "intent-buses", "intent-outputs"]
     single = {"name": "Build", "notes": [], "categories": STEP1["categories"],
               "ops": [*STEP1["ops"], wedge, STEP2["ops"][1], *STEP3["ops"]]}
     single_infos: list[str] = []
-    single_plan = intent_build.generate_plan(CONVENTIONS, CSV, provider=FakeProvider(response=json.dumps(single)),
+    single_plan = intent_build.generate_plan(UNSTATED_WEDGE, CSV, provider=FakeProvider(response=json.dumps(single)),
                                              console_model="wing-compact", conventions_name="conventions.md",
                                              infos=single_infos)
     for plan in (steps_plan, single_plan):
@@ -210,7 +214,8 @@ def test_a_member_category_no_channel_carries_keeps_the_bus_as_the_single_call_d
 
 def test_a_member_channel_that_is_not_built_is_refused_naming_the_steps_own_op():
     bad = {**STEP2, "ops": [STEP2["ops"][1], {**STEP2["ops"][0], "members": {"channels": ["Hollis"]}}]}
-    _, provider, _, trace = build({**GOOD, "intent-buses": bad, "intent-buses-repair": STEP2})
+    _, provider, _, trace = build({**GOOD, "intent-buses": bad, "intent-buses-repair": STEP2},
+                                  conventions=UNSTATED_WEDGE)
     problem = trace["steps"][1]["problem"]
     assert "ops[1] (bus 'Strings Wedge'): its member 'hollis' is not a channel" in problem
     assert "ops[1] (bus 'Strings Wedge')" in provider.calls[2]["user"].tail
@@ -745,3 +750,30 @@ def test_the_steps_lay_the_strips_out_in_the_category_order_the_conventions_stat
     assert strips[:3] == ["Hollis Vox", "Wren Vox", "Upright"]
     assert set(strips[3:]) == {"Mando", "Dobro", "Fiddle"}
     assert any(i.startswith("the strips are laid out by category as the conventions state") for i in infos)
+
+
+def test_the_steps_put_the_channels_of_a_category_in_the_order_the_conventions_state():
+    conventions = CONVENTIONS.replace(
+        "## Categories\n", "## Categories\nStrip order: strings, then vocals, then bass.\n"
+                           "Within strings: dobro, fiddle, mando.\n")
+    plan, _, infos, _ = build(GOOD, conventions=conventions)
+    strips = [c["name"] for c in sorted(plan["channels"], key=lambda c: c["channel"])]
+    assert strips == ["Dobro", "Fiddle", "Mando", "Hollis Vox", "Wren Vox", "Upright"]
+    assert any(i.startswith("within their category, the channels Dobro, Fiddle, Mando are first") for i in infos)
+
+
+def test_the_steps_carry_out_the_members_the_conventions_state_and_build_a_left_out_dca_at_the_end():
+    wrong_verb = {**STEP2["ops"][1], "members": {"categories": ["strings"]}}       # "Room Verb: the vocals"
+    no_vox_dca = {**STEP3, "ops": [op for op in STEP3["ops"] if op.get("name") != "Vox"]}
+    replies = {**GOOD, "intent-buses": {**STEP2, "ops": [STEP2["ops"][0], wrong_verb]},
+               "intent-outputs": no_vox_dca, "intent-outputs-repair": no_vox_dca}
+    plan, provider, infos, _ = build(replies)
+    verb = {c["name"] for c in plan["channels"] if any(s["bus"] == "Room Verb" for s in c["bus_sends"])}
+    assert verb == {"Hollis Vox", "Wren Vox"}
+    assert {c["name"] for c in plan["channels"] if "Vox" in c["dca"]} == {"Hollis Vox", "Wren Vox"}
+    assert any(i.startswith("DCA 'Vox' with the categories vocals, as the conventions state") for i in infos)
+    # what step 3 is told was built is the replies' own: a group code builds comes only at the end
+    unstated = CONVENTIONS.replace("- Vox: the vocals.\n", "- Vox: pre-fader.\n")
+    _, plain, _, _ = build(replies, conventions=unstated)
+    told = lambda p: p.calls[2]["user"].tail  # noqa: E731
+    assert told(provider).replace(CONVENTIONS, "") == told(plain).replace(unstated, "")

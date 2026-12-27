@@ -370,7 +370,7 @@ def _default_key(d: Diagnostic):
     item, rest = item_of(d)
     if item is None:
         return None
-    if d.severity == Severity.INFO:
+    if d.severity in (Severity.INFO, Severity.NOTE):
         tmpl, values = template(rest)
     else:
         tmpl, values = rest, ()
@@ -440,7 +440,7 @@ def group_dicts(findings: list[dict]) -> list[dict]:
         except (KeyError, TypeError, ValueError, AttributeError):
             # Not a finding this build would write (a very old plan's);
             # shown as it is, grouped with nothing.
-            parsed.append(Diagnostic(Severity.INFO, "", "", source=f"unparsed-{len(parsed)}"))
+            parsed.append(Diagnostic(Severity.NOTE, "", "", source=f"unparsed-{len(parsed)}"))
     by_id = {id(d): f for d, f in zip(parsed, findings)}
     out = []
     for g in groups(parsed):
@@ -467,15 +467,15 @@ def group_lines(lines) -> list[str]:
     diags = []
     for line in lines:
         text = str(line)
-        if text.startswith("INFO "):
-            diags.append(Diagnostic(Severity.INFO, "", text[5:], source="INFO"))
+        if text.startswith("NOTE "):
+            diags.append(Diagnostic(Severity.NOTE, "", text[5:], source="NOTE"))
         else:
             diags.append(Diagnostic(Severity.WARNING, "", text))
     out = []
     for g in groups(diags):
         d = g.entry
         text = f"{d.where}: {d.message}" if g.grouped else d.message
-        out.append(f"INFO {text}" if d.source == "INFO" else text)
+        out.append(f"NOTE {text}" if d.source == "NOTE" else text)
     return out
 
 
@@ -553,13 +553,19 @@ CODE_SUMMARIES: dict[str, tuple[str, str, str]] = {
     "strip.colour-alias": ("note", "notes", "a color name read as the desk's own"),
     "conventions.unused": ("note", "notes", "declared in the conventions, unused in this show"),
     "group.empty": ("note", "notes", "a DCA or mute group with no members"),
+    "output.monitor-source": ("output", "outputs",
+                              "a Main or Matrix the desk's phones or monitor listen to, so it "
+                              "needs no socket"),
+    "routing.broadcast-only": ("channel", "channels",
+                               "a channel sent only to a broadcast, stream or recording mix, "
+                               "not the house"),
     "bus.empty": ("bus", "busses", "a bus nothing sends to"),
     "critic.conventions": ("note", "notes", "the critic on the conventions text"),
     "build.resolved-conventions": ("note", "notes", "the resolved conventions a build reads"),
     "build.watchlist-drafted": ("note", "notes", "watch conditions drafted by the build"),
     "build.fixup": ("note", "notes", "a fix-up round the build ran"),
     "bundle.copied-in": ("file", "files", "copied into the show bundle"),
-    "apply.journalled": ("run", "runs", "written and journalled -- undo reverses it"),
+    "apply.journalled": ("run", "runs", "written and journaled -- undo reverses it"),
     "apply.journal-note": ("note", "notes", "the apply journal's notes"),
 }
 
@@ -605,8 +611,9 @@ def code_summary(code: str, count: int) -> str:
 #   is a WARNING), `build.resolved-conventions` (which file a build
 #   reads), `apply.init` (what a full apply's reset does, every time).
 #
-# Only an INFO is ever a build detail. An ERROR or a WARNING is something
-# to act on whatever its code says, and is never folded away.
+# Only a NOTE is ever a build detail. An ERROR, a WARNING or an INFO is
+# something to act on or check whatever its code says, and is never folded
+# away.
 
 BUILD_DETAIL_CODES: frozenset[str] = frozenset({
     "reply.channels-numbered",
@@ -630,13 +637,13 @@ DETAIL_NOTE_SOURCES: frozenset[str] = frozenset({"repair"})
 
 
 def is_build_detail(finding: "Diagnostic | dict") -> bool:
-    """True for an INFO whose code is in `BUILD_DETAIL_CODES`; never for
-    an ERROR or a WARNING."""
+    """True for a NOTE whose code is in `BUILD_DETAIL_CODES`; never for
+    an ERROR, a WARNING or an INFO."""
     if isinstance(finding, Diagnostic):
         severity, code = finding.severity.value, finding.code
     else:
         severity, code = finding.get("severity"), finding.get("code")
-    return severity == Severity.INFO.value and code in BUILD_DETAIL_CODES
+    return severity == Severity.NOTE.value and code in BUILD_DETAIL_CODES
 
 
 def is_detail_note(note: object) -> bool:

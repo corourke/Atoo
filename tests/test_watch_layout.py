@@ -37,7 +37,7 @@ from atoo.webui import _WatchPresenter, finding_strip
 
 
 def _finding(*addresses):
-    return Diagnostic.audit("X", Severity.WARNING, "routing", "A Rule", "detail", addresses)
+    return Diagnostic.audit("R005", Severity.WARNING, "routing", "A Rule", "detail", addresses)
 
 
 STATE = ConsoleState({"/ch/6/name": "Bass DI", "/bus/1/name": "Drums", "/mtx/1/name": ""})
@@ -236,7 +236,7 @@ def test_warning_and_info_counts_are_buttons_and_error_is_not(assets):
     start = panel.index('class="count-pill count-error" data-sev="error"')
     assert panel[panel.rindex("<", 0, start):start].startswith("<div")
     js = assets["js"]
-    assert 'const SUPPRESSIBLE_SEVS = ["warning", "info"];' in js
+    assert 'const SUPPRESSIBLE_SEVS = SEVERITIES.names.filter((sev) => sev !== "error");' in js
 
 
 def test_a_suppressed_severity_is_struck_through_and_says_so(assets):
@@ -343,14 +343,14 @@ def test_an_info_rows_tag_in_the_table_is_the_same_blue_as_in_suppressed(assets)
     tags are the large solids (ui-style.md §6, §10)."""
     css, js = assets["css"], assets["js"]
     assert "background: var(--info-bg); color: var(--info-fg)" in _rule(css, ".sev-info")
-    row = _fn(js, "function rowHtml(f)")
-    assert '<span class="sev big\' + solid + " sev-" + f.severity' in row
+    row = _fn(js, "function rowCells(f)")
+    # (the large tag as drawn: test_attribute_escaping.py's Watch rows)
     assert 'f.severity === "error" || f.severity === "warning" ? " solid" : ""' in row
     assert 'badge.className = "sev sev-" + f.severity;' in js
     assert re.search(r"tr\.sev-row-info[^{]*\.sev(-badge|-info)?\b[^{]*\{", css) is None
     assert re.search(r"#alert-table \.sev-info\b[^{]*\{", css) is None
     # The row itself stays calm, and error/warning tags take the solids.
-    assert "color: var(--text-dim)" in _rule(css, "#alert-table tr.sev-row-info :is(.row-where, .row-claim)")
+    assert "color: var(--text-dim)" in _rule(css, "#alert-table tr:is(.sev-row-info, .sev-row-note) :is(.row-where, .row-claim)")
     assert "var(--alarm-solid)" in _rule(css, ".sev.solid.sev-error")
     assert "var(--caution-solid)" in _rule(css, ".sev.solid.sev-warning")
 

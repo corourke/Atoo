@@ -123,7 +123,7 @@ def test_the_finding_key_counts_the_severity_so_a_regrade_is_a_change():
 def test_the_note_is_an_info_watch_note_that_says_what_the_switch_does():
     note = virtual_soundcheck_note()
     assert isinstance(note, WatchNote)
-    assert (note.rule_id, note.severity) == (VIRTUAL_SOUNDCHECK_RULE_ID, Severity.INFO)
+    assert (note.rule_id, note.severity) == (VIRTUAL_SOUNDCHECK_RULE_ID, Severity.NOTE)
     assert note.title == "Virtual soundcheck is on"
     assert "C004" in note.message and "C005" in note.message and "at INFO" in note.message
     shown = present_findings([note])
@@ -206,7 +206,7 @@ def test_the_command_line_flag_reports_the_alternate_inputs_at_info(state_file, 
     out = capsys.readouterr().out
     assert "[INFO] C004 Channel On Its Alternate Input (2)" in out
     assert "[WARNING] C004" not in out
-    assert "[INFO] W003 Virtual soundcheck is on" in out
+    assert "[NOTE] W003 Virtual soundcheck is on" in out
 
 
 def test_without_the_flag_they_are_warnings_and_there_is_no_note(state_file, capsys):

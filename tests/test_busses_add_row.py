@@ -73,7 +73,8 @@ def test_an_added_bus_with_nothing_typed_is_added_by_its_number(show):
 
 def test_the_page_has_add_a_bus_on_the_busses_block(show):
     js = show.get("/static/setup.js").text
-    for wanted in ('data-bus-add>Add a bus</button>', "function addBusRow",
-                   '${busControls(true)}', "r.added ||", "const BUS_CAPACITY = 16",
+    # Add a bus sits under the Busses table, where the row appears.
+    for wanted in ('addButton(busSheet.editable, "data-bus-add", "Add a bus")', "function addBusRow",
+                   "r.added ||", "const BUS_CAPACITY = 16",
                    "No bus yet. Add a bus to start one."):
         assert wanted in js, wanted

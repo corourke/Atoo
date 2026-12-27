@@ -19,7 +19,7 @@ import json
 
 import pytest
 
-from atoo import capture, plan_compat, sheets, source_edit
+from atoo import capture, plan_outputs, sheets, source_edit
 from atoo.snapshot import load_snapshot
 from tests.test_capture import CHURCH
 
@@ -94,7 +94,7 @@ def test_a_channel_added_to_a_matrix_is_a_send_on_the_channel_with_its_tap(churc
     _row(rows, "Matrix 2").update(sources=_row(rows, "Matrix 2")["sources"] + ";Snare (pre);Tom",
                                   tap="")
     result = sheets.overlay_busses(church.plan, rows)
-    feeds = plan_compat.matrix_feeds(result.plan)["MON SPKRS"]
+    feeds = plan_outputs.matrix_feeds(result.plan)["MON SPKRS"]
     assert ("channel", "Snare", "pre") in feeds
     assert ("channel", "Tom", "post") in feeds
     assert any("no tap is stated for the new send(s) from Tom, so they are post-fader" in n
@@ -603,7 +603,7 @@ def test_a_build_lays_the_bus_sheet_on_and_says_each_change(tmp_path, stub_build
     said = [f["message"] for f in plan["meta"]["build_findings"] if f["code"] == "build.bus-sheet"]
     assert any(m.startswith("busses.csv wins over the conventions: ") and "Kit" in m
                for m in said), said
-    assert all(f["severity"] == "info" for f in plan["meta"]["build_findings"]
+    assert all(f["severity"] == "note" for f in plan["meta"]["build_findings"]
                if f["code"] == "build.bus-sheet")
     # The old note is gone, and the plan records the sheet it was made from.
     assert not [n for n in plan.get("notes") or [] if n.get("source") == "sheets"

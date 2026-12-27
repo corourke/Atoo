@@ -517,7 +517,7 @@ def test_a_stereo_strip_is_one_finding_through_the_whole_path():
 def test_the_clip_note_is_an_info_beside_the_findings_not_a_row_in_the_table():
     (event,) = run_watch([(0.0, None)])
     notes = [f for f in event.all_findings if f.rule_id == CLIP_STATUS_RULE_ID]
-    assert len(notes) == 1 and notes[0].severity is Severity.INFO
+    assert len(notes) == 1 and notes[0].severity is Severity.NOTE
     assert isinstance(notes[0], WatchNote) and notes[0].group == "Clip detection"
     shown = present_findings(event.all_findings)
     assert [n.rule_id for n in shown.notes if n.rule_id == CLIP_STATUS_RULE_ID]
@@ -950,7 +950,7 @@ def test_a_console_that_refuses_the_connection_says_so_once_and_the_watch_goes_o
         assert "24 native client slots" in state.clip_status.detail or "slots" in state.clip_status.detail
         (event,) = list(watch(lambda: provider(), interval=0, max_iterations=1, sleep=lambda s: None))
         notes = [f for f in event.all_findings if f.rule_id == CLIP_STATUS_RULE_ID]
-        assert len(notes) == 1 and notes[0].severity is Severity.INFO
+        assert len(notes) == 1 and notes[0].severity is Severity.NOTE
         assert notes[0].title == "Clip detection is off"
     finally:
         close()

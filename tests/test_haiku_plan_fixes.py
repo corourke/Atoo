@@ -67,7 +67,7 @@ def test_haikus_saved_reply_builds_and_verifies_down_to_its_one_real_error():
     assert {f.code for f in result.errors} == {"strip.index-out-of-range"}
     assert "aux 11" in result.errors[0].message
     # Both output indices were filled, and both announce themselves.
-    index_notes = {f.where: f.message for f in result.infos
+    index_notes = {f.where: f.message for f in result.notes
                    if f.code == inferred.CODE_OUTPUT_INDEX}
     assert set(index_notes) == {"outputs[Main]", "outputs[Matrix 1]"}
     assert "Main index set to 1" in index_notes["outputs[Main]"]
@@ -167,9 +167,9 @@ def test_verify_names_a_missing_main_index_as_the_cause_of_no_patch():
     socket, and the desk works."""
     plan = json.loads((FIXTURES / "touringband.plan.json").read_text())
     outs = plan["outputs"]
-    outs["Matrix"]["socket"] = outs["Main"]["socket"]
-    outs["Matrix"]["sockets"] = outs["Main"]["sockets"]
-    outs["Main"]["socket"], outs["Main"]["sockets"] = None, []
+    outs["Matrix"]["patch"] = outs["Main"]["patch"]
+    outs["Matrix"]["patches"] = outs["Main"]["patches"]
+    outs["Main"]["patch"], outs["Main"]["patches"] = None, []
 
     with_index = verify_plan(copy.deepcopy(plan))
     assert "output.no-patch" not in {f.code for f in with_index.findings}

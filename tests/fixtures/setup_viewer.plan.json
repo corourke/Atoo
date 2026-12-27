@@ -61,8 +61,8 @@
   },
   "outputs": {
     "Main L/R": {
-      "socket": {"group": "A", "sockets": [1, 2]},
-      "sockets": [{"group": "A", "sockets": [1, 2]}],
+      "patch": {"group": "A", "sockets": [1, 2]},
+      "patches": [{"group": "A", "sockets": [1, 2]}],
       "kind": "main",
       "index": 1,
       "description": "House PA feed",

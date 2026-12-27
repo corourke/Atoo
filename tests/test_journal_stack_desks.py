@@ -300,7 +300,7 @@ def test_a_legacy_entry_is_popped_on_whatever_desk_and_says_so(
     out = capsys.readouterr().out
     assert code == 0, out
     assert primary.state["/ch/1/name"] == ("", "s")
-    assert "INFO" in out and "predates per-desk journals" in out
+    assert "NOTE" in out and "predates per-desk journals" in out
     undo = [e for e in journal_stack.entries(bundle_dir) if e.kind == "undo"][0]
     assert undo.undo_of == legacy.id
 
@@ -573,7 +573,7 @@ def test_the_same_serial_at_a_new_address_is_the_same_desk_and_says_so(
     out = capsys.readouterr().out
     assert code == 0, out
     assert primary.state["/ch/1/name"] == ("", "s")
-    assert "INFO this journal was written to serial SER-P at 198.51.100.5" in out
+    assert "NOTE this journal was written to serial SER-P at 198.51.100.5" in out
     assert "198.51.100.99" in out
     assert journal_stack.entries(bundle_dir)[-1].undo_of == applied.id
 

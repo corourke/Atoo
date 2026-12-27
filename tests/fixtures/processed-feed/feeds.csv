@@ -1,4 +1,4 @@
-socket,name,category,type,model,phantom,notes
+patch,name,category,type,model,phantom,notes
 AES50-A 1,Kick,drums,Mic,Beta 52,FALSE,
 AES50-A 2,Snare,drums,Mic,SM57,FALSE,
 AES50-A 3,Hi-Hat,drums,Mic,SM81,TRUE,

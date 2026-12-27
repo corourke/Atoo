@@ -272,7 +272,7 @@ def test_a_mismatch_record_whose_write_never_landed_reverses_nothing():
 
 
 # ---------------------------------------------------------------------------
-# Order, preview, journalling
+# Order, preview, journaling
 # ---------------------------------------------------------------------------
 
 def test_reversal_runs_in_reverse_journal_order():
@@ -662,7 +662,7 @@ def test_cli_still_records_a_confirmed_undo_when_the_result_file_cannot_be_writt
     assert cli.main(["undo", str(journal_file), "--console", "198.51.100.1", "--confirm",
                      "--result-json", str(missing)]) == 0
     assert "--result-json" in capsys.readouterr().err
-    assert (tmp_path / "apply-journal.undo.json").exists(), "the reversal is still journalled"
+    assert (tmp_path / "apply-journal.undo.json").exists(), "the reversal is still journaled"
 
 
 def test_cli_refuses_state_plus_confirm(tmp_path, capsys):
@@ -713,7 +713,7 @@ def test_cli_exits_0_when_only_first_writes_cannot_be_put_back(tmp_path, capsys,
     assert cli.main(["undo", str(journal_file), "--console", "198.51.100.1", "--confirm"]) == 0
     out = capsys.readouterr().out
     assert "1 reversed" in out and "1 unreversible (no prior value)" in out
-    assert "INFO 1 address(es) had no earlier value" in out and "/ch/2/gate/depth" in out
+    assert "NOTE 1 address(es) had no earlier value" in out and "/ch/2/gate/depth" in out
 
 
 def test_cli_still_exits_2_for_a_refusal_beside_a_first_write(tmp_path, capsys, monkeypatch):
@@ -752,7 +752,7 @@ def test_cli_needs_a_console_or_a_capture(tmp_path, capsys, monkeypatch):
 
 def test_a_connection_that_dies_mid_undo_journals_what_it_got_through(tmp_path):
     """`apply` aborts the whole run on a socket error and so
-    does this. The addresses already reversed are journalled; the one the
+    does this. The addresses already reversed are journaled; the one the
     socket died on is not claimed either way, because nothing knows."""
     console = console_holding(
         __ch__1__name=("Kick", "s"), __ch__2__name=("Snare", "s"), __ch__3__name=("Hat", "s"))

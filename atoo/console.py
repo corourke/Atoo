@@ -96,6 +96,23 @@ MAX_STALE_REPLIES = 32
 # without limit. The oldest entry goes first.
 LATE_REPLY_MEMORY = 256
 
+#: Requests in a row the desk may leave unanswered before the client asks it
+#: `/?` once, and calls it gone when that goes unanswered too.
+#: A timeout is not an error, so before this a desk that went quiet cost
+#: every remaining request its full timeout and retries -- an apply walked
+#: on and a Watch pass took 40 minutes, then reported every
+#: earlier finding cleared. A live desk leaves some leaves unanswered (a
+#: graphic EQ's bands, a family it does not have), so a short run of misses
+#: is not a verdict: `/?` is, because a WING always answers it.
+UNANSWERED_CUTOFF = 3
+#: How often, at most, a desk judged gone is asked `/?` again. Between
+#: those checks every request is answered at once with the gone reply, so a
+#: pass over a dead desk ends in moments and the next one finds it back.
+GONE_RECHECK_SECONDS = 2.0
+#: The first words of the reason a desk judged gone carries, on its
+#: SOCKET_ERROR replies and `WingConsole.gone`.
+DESK_GONE = "the desk stopped answering"
+
 # How many reads may be in flight at once. See "Several
 # requests in flight" below, before `WingConsole`.
 DEFAULT_WINDOW = 8
@@ -123,7 +140,12 @@ def _pad(b: bytes) -> bytes:
 
 
 def encode_string(s: str) -> bytes:
-    return _pad(s.encode("ascii", errors="replace"))
+    """An OSC string. The WING's strings are ASCII: a name is sent as
+    `desk_text.for_desk` spells it ("Café" as "Cafe"), never with a `?`
+    for a letter that has a plain spelling."""
+    from atoo.desk_text import for_desk
+
+    return _pad(for_desk(s).encode("ascii", errors="replace"))
 
 
 def _pad_blob(b: bytes) -> bytes:
@@ -342,7 +364,7 @@ NODE_DUMP_MODE = "*"
 # carries '-oo' as its text argument and -144.0 as its float (protocol
 # PDF p21, and hardware: the A1 raw log of 2026-09-21), so
 # this is the number a dump has to produce for the two paths to agree.
-MINUS_INFINITY_DB = -144.0
+MINUS_INFINITY_DB = console_facts.MINUS_INF_DB
 
 
 class NodeDumpError(ValueError):
@@ -750,7 +772,7 @@ class WingConsole:
     Writes mutate live console state -- callers are responsible for reading
     back and restoring whatever they change; this class doesn't do that for
     you, since what "restore" means depends on the parameter. apply.py is
-    the layer that does readback verification and journalling on top of
+    the layer that does readback verification and journaling on top of
     this; this class is deliberately just the wire protocol.
 
     If raw_log is given (an open, writable file object), every request and
@@ -772,6 +794,18 @@ class WingConsole:
         self.addr = (ip, port)
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(timeout)
+        # A connected UDP socket takes datagrams from the desk
+        # only -- the OS drops any other sender's -- so a responder elsewhere
+        # on the network cannot answer for the desk; and a desk port with
+        # nothing behind it is refused at once (a socket error) rather than
+        # waited out. A connect that fails (no route to the address) leaves
+        # it unconnected, and the first send says why, as before.
+        self._connected = False
+        try:
+            self.sock.connect(self.addr)
+            self._connected = True
+        except OSError:
+            pass
         self.timeout = timeout
         self.raw_log = raw_log
         # How many reads `get_many`/`node_dump_many` keep in flight: the argument, else `ATOO_CONSOLE_WINDOW`, else
@@ -783,6 +817,9 @@ class WingConsole:
         #: Sends beyond the first of a request: it was not answered in time and went out
         #: again. Real traffic the desk receives, counted apart from `request_count`.
         self.resends = 0
+        #: First `/?` that was actually sent to check the desk is still answering. Counted after that send succeeds. A retry is a resend, above. A send that
+        #: raises is not counted: the desk never saw it.
+        self.probes = 0
         self.bytes_sent = 0
         self.bytes_received = 0
         # Datagrams drained by _request because they answered some other
@@ -807,14 +844,69 @@ class WingConsole:
         # until then, and for a model `console_facts` has no confirmed
         # facts about. See identity().
         self.console_model: str | None = None
+        # Requests in a row with no answer, and, once `/?` has
+        # gone unanswered after `UNANSWERED_CUTOFF` of them, why the desk is
+        # judged gone. See `_desk_gone`.
+        self.unanswered_run = 0
+        self.gone: str | None = None
+        self._gone_checked_at = 0.0
 
     def _log(self, line: str) -> None:
         if self.raw_log is not None:
             self.raw_log.write(f"[{time.strftime('%H:%M:%S')}] {line}\n")
             self.raw_log.flush()
 
+    def _send(self, packet: bytes) -> None:
+        """One datagram to the desk. `send` once connected: macOS refuses a
+        `sendto` on a connected socket (EISCONN)."""
+        if self._connected:
+            self.sock.send(packet)
+        else:
+            self.sock.sendto(packet, self.addr)
+
+    def _heard(self) -> None:
+        self.unanswered_run = 0
+        self.gone = None
+
+    def _desk_gone(self, address: str) -> OscReply | None:
+        """Before a request is sent: a SOCKET_ERROR reply for
+        `address` when the desk is gone, else None to send it.
+
+        After `UNANSWERED_CUTOFF` unanswered requests in a row the desk is
+        asked `/?` once. An answer means it is there and those addresses are
+        ones it does not answer: the run starts again. No answer judges it
+        gone, with the reason on `self.gone`, and every request is then
+        answered at once with that reason -- the class of reply every caller
+        already stops on -- asking `/?` again at most every
+        `GONE_RECHECK_SECONDS`, so a desk that comes back is found on the
+        next request after it. A request answered this way was never sent."""
+        if self.gone is None and self.unanswered_run < UNANSWERED_CUTOFF:
+            return None
+        if (self.gone is not None
+                and time.monotonic() - self._gone_checked_at < GONE_RECHECK_SECONDS):
+            return OscReply(address=address, typetag="SOCKET_ERROR", args=[self.gone])
+        missed = self.unanswered_run
+        # Count the check only once its first datagram has been sent. A retry is a resend.
+        # A first send that raises does not count: nothing reached the desk.
+        probe = self._request("/?", "", expect=(ACK_ADDRESS, "/?"), _check=False, _probe=True)
+        # From when the check ENDED: it costs the full timeout and retries on a
+        # desk that is gone, longer than the window, and timed from its start
+        # every request after it would ask again and wait the same again.
+        self._gone_checked_at = time.monotonic()
+        if probe is not None and not probe.is_transport_error:
+            self._heard()
+            return None
+        if probe is not None and probe.is_socket_error:
+            return OscReply(address=address, typetag="SOCKET_ERROR", args=list(probe.args))
+        if self.gone is None:
+            self.gone = (f"{DESK_GONE}: no answer to the last {missed} requests, "
+                         "nor to /? after them")
+            self._log(f"  DESK GONE: {self.gone}")
+        return OscReply(address=address, typetag="SOCKET_ERROR", args=[self.gone])
+
     def _request(self, address: str, typetag: str = "", *args, retries: int = 2,
-                 expect: str | tuple[str, ...] | None = None) -> OscReply | None:
+                 expect: str | tuple[str, ...] | None = None,
+                 _check: bool = True, _probe: bool = False) -> OscReply | None:
         """Send one request and return the reply **to that request**.
 
         `expect` is the address the reply will carry -- or several, where
@@ -859,6 +951,22 @@ class WingConsole:
         console session rather than a blocked evening. `replies_discarded`
         counts what the drain dropped, so a run can say whether it fired.
         """
+        if _check:
+            gone = self._desk_gone(address)
+            if gone is not None:
+                return gone
+        reply = self._request_once(address, typetag, *args, retries=retries, expect=expect,
+                                   _probe=_probe)
+        if reply is None:
+            self.unanswered_run += 1
+        elif not reply.is_transport_error:
+            self._heard()
+        return reply
+
+    def _request_once(self, address: str, typetag: str = "", *args, retries: int = 2,
+                      expect: str | tuple[str, ...] | None = None,
+                      _probe: bool = False) -> OscReply | None:
+        """`_request`'s exchange itself: send, retry, match the reply."""
         expected = (address,) if expect is None else (
             (expect,) if isinstance(expect, str) else tuple(expect))
         match_replies = os.environ.get("ATOO_OSC_REPLY_MATCH", "").lower() != "off"
@@ -866,15 +974,20 @@ class WingConsole:
         self._log(f"SEND addr={address!r} typetag={typetag!r} args={args!r} "
                   f"expect={'|'.join(expected)} hex={packet.hex()}")
         self.request_count += 1
+        probe_counted = False
         for attempt in range(retries + 1):
             if attempt:
                 self.resends += 1
             try:
-                self.sock.sendto(packet, self.addr)
+                self._send(packet)
                 self.bytes_sent += len(packet)
             except OSError as exc:
                 self._log(f"  SOCKET_ERROR {type(exc).__name__}: {exc}")
                 return OscReply(address=address, typetag="SOCKET_ERROR", args=[f"{type(exc).__name__}: {exc}"])
+            if _probe and not probe_counted:
+                # The datagram has left. A later receive failure still counts; a retry does not.
+                self.probes += 1
+                probe_counted = True
 
             timed_out = False
             for _ in range(MAX_STALE_REPLIES + 1):
@@ -1074,6 +1187,11 @@ class WingConsole:
         if self.window <= 1 or len(items) <= 1 or not match_replies:
             return [self._request(address, typetag, *args, retries=retries)
                     for address, typetag, args in items]
+        if items:
+            gone = self._desk_gone(items[0][0])
+            if gone is not None:
+                return [OscReply(address, gone.typetag, list(gone.args))
+                        for address, _typetag, _args in items]
 
         results: list[OscReply | None] = [None] * len(items)
         waiting = list(range(len(items)))   # not yet sent, in order
@@ -1093,16 +1211,21 @@ class WingConsole:
 
         def send(flight: _Flight) -> None:
             nonlocal sent
-            self.sock.sendto(flight.packet, self.addr)
+            self._send(flight.packet)
             self.bytes_sent += len(flight.packet)
             flight.deadline = time.monotonic() + self.timeout
             flight.stale = 0
             sent += 1
             flight.sent_order = sent
 
-        def land(flight: _Flight, reply: OscReply | None) -> None:
+        def land(flight: _Flight, reply: OscReply | None, timed_out: bool = False) -> None:
             flights.pop(flight.address, None)
             results[flight.index] = reply
+            # What `_desk_gone` counts, as `_request` counts it.
+            if timed_out:
+                self.unanswered_run += 1
+            elif reply is not None and not reply.is_transport_error:
+                self._heard()
 
         try:
             while waiting or flights:
@@ -1140,7 +1263,7 @@ class WingConsole:
                     self._log(f"  TIMEOUT addr={flight.address!r} "
                               f"attempt={flight.attempt + 1}/{retries + 1}")
                     if flight.attempt >= retries:
-                        land(flight, None)
+                        land(flight, None, timed_out=True)
                         continue
                     flight.attempt += 1
                     self.resends += 1
@@ -1232,7 +1355,7 @@ class WingConsole:
             raise ValueError("value_type must be one of 'f', 'i', 's'")
         packet = encode_message(address, value_type, value)
         self._log(f"SET (no-ack) addr={address!r} type={value_type!r} value={value!r} hex={packet.hex()}")
-        self.sock.sendto(packet, self.addr)
+        self._send(packet)
 
     def blob(self, address: str, payload: bytes) -> OscReply | None:
         """Send a raw binary payload with OSC's 'b' (blob) typetag. This is

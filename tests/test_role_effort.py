@@ -55,6 +55,7 @@ def _sse(text: str) -> bytes:
          "delta": {"type": "text_delta", "text": text}},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
          "usage": {"output_tokens": 20}},
+        {"type": "message_stop"},
     ]
     return "".join(f"data: {json.dumps(e)}\n\n" for e in events).encode()
 
@@ -64,7 +65,7 @@ def wire(monkeypatch):
     """Every Claude request, by role: {role: request body}. Answers the
     generator with a real plan, the critic and the watchlist with nothing."""
     plan = json.loads(GENERATED.read_text())
-    plan["outputs"]["Matrix"]["socket"] = {"group": "USB", "sockets": [40]}
+    plan["outputs"]["Matrix"]["patch"] = {"group": "USB", "sockets": [40]}
     replies = {
         generate.critic_system(): ("critic", json.dumps({"findings": []})),
         generate.watchlist_system(): ("watchlist", json.dumps({"version": 2, "watch_conditions": []})),
@@ -139,9 +140,9 @@ def test_defaults_every_role_on_sonnet_5_5(wire, tmp_path, capsys):
     # One model at one effort for every role: the by-role line has
     # nothing to add, so it is not printed.
     assert not [line for line in err.splitlines()
-                if line.startswith("INFO model and effort")]
+                if line.startswith("NOTE model and effort")]
     # FR-X.15c: summaries requested is the default, so it is not said.
-    assert "INFO thinking summaries requested" not in err
+    assert "NOTE thinking summaries requested" not in err
     # Each usage line names its role's model and effort.
     assert "claude-sonnet-5-5 (generator, effort medium):" in err
     assert "claude-sonnet-5-5 (critic, effort medium):" in err
@@ -162,16 +163,16 @@ def test_reading_roles_on_haiku_are_announced_and_sent_no_effort(wire, tmp_path,
                              "watchlist": "claude-haiku-4-5"}
     assert _efforts(wire) == {"generator": "medium", "critic": None, "watchlist": None}
     err = capsys.readouterr().err
-    info = [line for line in err.splitlines() if line.startswith("INFO model and effort")]
+    info = [line for line in err.splitlines() if line.startswith("NOTE model and effort")]
     assert info == [
-        "INFO model and effort by role: "
+        "NOTE model and effort by role: "
         "generator claude-sonnet-5-5 at medium (ATOO_AI_MODEL, ATOO_AI_EFFORT); "
         "critic claude-haiku-4-5 no effort (ATOO_AI_CRITIC_MODEL, "
         "ATOO_AI_CRITIC_EFFORT); "
         "watchlist claude-haiku-4-5 no effort (ATOO_AI_WATCHLIST_MODEL, "
         "ATOO_AI_WATCHLIST_EFFORT)"]
-    assert "INFO no effort sent" not in err
-    assert "INFO thinking not enabled" not in err
+    assert "NOTE no effort sent" not in err
+    assert "NOTE thinking not enabled" not in err
     assert "claude-haiku-4-5 (critic):" in err
     assert meta["models"] == {"generator": "claude-sonnet-5-5", "critic": "claude-haiku-4-5",
                               "watchlist": "claude-haiku-4-5"}
@@ -188,7 +189,7 @@ def test_the_reading_roles_back_on_the_generators_model(wire, tmp_path, monkeypa
                               "watchlist": "medium"}
     err = capsys.readouterr().err
     assert not [line for line in err.splitlines()
-                if line.startswith("INFO model and effort")]
+                if line.startswith("NOTE model and effort")]
     assert "claude-sonnet-5-5 (critic, effort medium):" in err
     # One model: nothing for `meta.models` to say.
     assert "models" not in meta
@@ -246,7 +247,7 @@ def test_a_haiku_generator_thinks_on_a_budget_and_the_readers_do_not(wire, tmp_p
     assert "thinking" not in wire["critic"]
     assert "thinking" not in wire["watchlist"]
     err = capsys.readouterr().err
-    assert err.count("INFO thinking enabled on claude-haiku-4-5 with a budget of 16,000 "
+    assert err.count("NOTE thinking enabled on claude-haiku-4-5 with a budget of 16,000 "
                      "tokens for the generator (ATOO_AI_THINKING_BUDGET; 0 turns it "
                      "off)") == 1
 
@@ -305,14 +306,14 @@ def test_no_announcement_when_every_role_matches_the_generator(wire, tmp_path, m
     # effort, nothing to announce.
     _build(tmp_path)
     assert set(_efforts(wire).values()) == {"medium"}
-    assert "INFO model and effort by role" not in capsys.readouterr().err
+    assert "NOTE model and effort by role" not in capsys.readouterr().err
 
 
 def test_a_role_that_does_not_run_is_not_announced(capsys):
     provider = provider_from_env({**ENV, "ATOO_AI_CRITIC_EFFORT": "low"})
     assert provider.effort_announcement([]) is None
     assert provider.effort_announcement(["critic"]) == (
-        "INFO model and effort by role: "
+        "NOTE model and effort by role: "
         "generator claude-sonnet-5-5 at medium (ATOO_AI_MODEL, ATOO_AI_EFFORT); "
         "critic claude-sonnet-5-5 at low (ATOO_AI_CRITIC_MODEL, "
         "ATOO_AI_CRITIC_EFFORT)")
@@ -388,8 +389,8 @@ def test_haiku_is_sent_no_effort_for_any_role(wire, tmp_path, monkeypatch, capsy
     for body in wire.values():
         assert "effort" not in json.dumps(body.get("output_config") or {})
     err = capsys.readouterr().err
-    assert "INFO model and effort by role" not in err
-    assert err.count("INFO no effort sent: claude-haiku-4-5") == 1
+    assert "NOTE model and effort by role" not in err
+    assert err.count("NOTE no effort sent: claude-haiku-4-5") == 1
     assert "claude-haiku-4-5 (critic):" in err
     assert meta["effort"] == {"generator": None, "critic": None, "watchlist": None}
 

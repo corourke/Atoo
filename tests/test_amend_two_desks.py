@@ -323,13 +323,13 @@ def test_a_desk_that_moved_networks_is_the_same_desk_for_undo_and_amend(
     assert amend(show, "203.0.113.20") == 0, capsys.readouterr()
     out = capsys.readouterr().out
     assert writes(primary) == before and "Nothing to add" in out
-    assert "INFO that write reached serial S100231 at 198.51.100.5" in out
+    assert "NOTE that write reached serial S100231 at 198.51.100.5" in out
     assert "203.0.113.20" in out
 
     assert undo(show, "203.0.113.20") == 0, capsys.readouterr()
     out = capsys.readouterr().out
     assert horns_on(primary) != HORNS
-    assert "INFO this journal was written to serial S100231 at 198.51.100.5" in out
+    assert "NOTE this journal was written to serial S100231 at 198.51.100.5" in out
     undo_entry = journal_stack.entries(show)[-1]
     assert undo_entry.kind == "undo" and undo_entry.address == "203.0.113.20"
     assert undo_entry.id.endswith("-undo-S100231.json")
@@ -377,7 +377,7 @@ def test_a_desk_with_no_entry_falls_back_to_plan_json_and_says_so(show, desks, c
     assert amend(show, BACKUP_IP) == 0, capsys.readouterr()
     captured = capsys.readouterr()
     assert horns_on(backup) == HORNS
-    info = next(line for line in captured.out.splitlines() if "INFO no write" in line)
+    info = next(line for line in captured.out.splitlines() if "NOTE no write" in line)
     assert "S100587" in info and "so the applied plan is plan.json" in info
     assert "may describe a different desk" not in captured.err
 

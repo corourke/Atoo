@@ -24,14 +24,61 @@
 (() => {
   "use strict";
 
-  // Must stay identical to atoo.diagnostics.SEVERITY_ORDER -- three
-  // rungs, and that is the whole list. A fourth above `error` existed
-  // until 2026-09-23 and was dropped because nothing ever emitted one; a
-  // rung with no members here would be a dock section that never fills.
-  // tests/test_webui.py asserts this file against Python's own ladder,
-  // because the Python suite cannot otherwise see it.
-  const SEVERITY_ORDER = { error: 0, warning: 1, info: 2 };
-  const SEVERITY_LABEL = { error: "Error", warning: "Warning", info: "Info" };
+  // ---- Building markup --------------------------------------
+  //
+  // Every table the page draws from a show's files is built as elements:
+  // `h("td", {class: "col-num", title: name}, label, chip)`. A value only
+  // ever reaches the page as a text node (`textContent`) or an attribute
+  // value (`setAttribute`), so nothing in a show's files -- a quote, a `<`,
+  // a fragment shaped like an attribute -- is ever read as markup, and
+  // there is no escape helper to forget. A child that is null, false or ""
+  // is left out; an array is its items in order.
+  function h(tag, attrs, ...children) {
+    const el = document.createElement(tag);
+    for (const name of Object.keys(attrs || {})) {
+      const value = attrs[name];
+      if (value == null || value === false) continue;
+      el.setAttribute(name, value === true ? "" : String(value));
+    }
+    appendAll(el, children);
+    return el;
+  }
+
+  // Strings next to each other become ONE text node, as they would in
+  // markup: a run of text split across nodes can be shaped differently
+  // (the kerning at the join), and the page must draw what it drew.
+  function appendAll(parent, children) {
+    let text = "";
+    const flush = () => {
+      if (text) parent.appendChild(document.createTextNode(text));
+      text = "";
+    };
+    const walk = (list) => {
+      for (const child of list) {
+        if (child == null || child === false || child === "") continue;
+        if (Array.isArray(child)) walk(child);
+        else if (child instanceof Node) { flush(); parent.appendChild(child); }
+        else text += String(child);
+      }
+    };
+    walk(children);
+    flush();
+    return parent;
+  }
+
+  // A fragment of several nodes, for a helper that returns more than one.
+  function frag(...children) {
+    return appendAll(document.createDocumentFragment(), children);
+  }
+
+  // One of this file's own constant icons (never anything from a show) as
+  // a node.
+  function iconNode(markup) {
+    const t = document.createElement("template");
+    t.innerHTML = markup;
+    return t.content;
+  }
+
   const MODES = ["build", "apply", "watch"];
 
   const el = (id) => document.getElementById(id);
@@ -52,6 +99,15 @@
   }
 
   const startup = readStartup();
+
+  // The severities, worst first, as the server ranks them
+  // (`diagnostics.SEVERITY_ORDER`, served as `severities`): no script keeps
+  // a copy of the ladder (NOTE once had to be added in six).
+  // Each other script reads them from `window.Atoo.severities`.
+  const SEVERITIES = Array.isArray(startup.severities) ? startup.severities : [];
+  const SEVERITY_ORDER = Object.fromEntries(SEVERITIES.map((sev, rank) => [sev, rank]));
+  const SEVERITY_LABEL = Object.fromEntries(
+    SEVERITIES.map((sev) => [sev, sev.charAt(0).toUpperCase() + sev.slice(1)]));
   let bundle = startup.bundle || null;
   // The ONE console -- mutable since the 2026-09-24 decision that
   // the address is editable in this bar (and nowhere else). Replaced
@@ -119,14 +175,26 @@
     }
   }
 
+  // Opened from another machine, the page is read-only Watch:
+  // the server answers nothing else there (`atoo.perimeter`), so Watch is
+  // the only mode, and the controls it would refuse are not drawn
+  // (`body.is-remote` in styles.css). One line says why.
+  const remote = !!startup.remote;
+  if (remote) {
+    document.body.classList.add("is-remote");
+    const note = el("watch-remote-note");
+    if (note) note.hidden = false;
+  }
+
   function modeFromHash() {
+    if (remote) return "watch";
     const raw = (location.hash || "").replace(/^#/, "");
     return MODES.indexOf(raw) === -1 ? "build" : raw;
   }
 
   MODES.forEach((id) => {
     const nav = el("nav-" + id);
-    if (nav) nav.addEventListener("click", () => activateMode(id));
+    if (nav) nav.addEventListener("click", () => activateMode(remote ? "watch" : id));
   });
   window.addEventListener("hashchange", () => activateMode(modeFromHash()));
 
@@ -364,7 +432,8 @@
         );
       } else if (create) {
         showBundleMessage("Created the show bundle " + data.directory + " -- it is empty. " +
-          "Choose an input list on step 02 (it is copied in), and instructions on step 03.",
+          "On step 02, press New file to type the input list in, or Change file to copy one in; " +
+          "instructions are step 03.",
           false);
       }
       bundleListeners.forEach((fn) => {
@@ -915,6 +984,7 @@
   const staleBanner = el("stale-banner");
   const staleDetail = el("stale-banner-detail");
   let stale = null;   // null, or {kind, message} once the page is out of date
+  let inputSaving = false;   // the input list's Save is out (audit L128)
   const staleListeners = [];
 
   function sameDirectory(a, b) {
@@ -994,7 +1064,8 @@
   // a read-only control (Watch's info icon) is swallowed with them.
   const DEMO_LOCKED = [
     "#change-conventions", "#new-conventions", "#change-input-list", "#change-instructions",
-    "#new-instructions", "#instr-create-btn", "#conv-save-btn", "#instr-save-btn",
+    "#new-instructions", "#instr-create-btn", "#new-input-list", "#input-create-btn",
+    "#conv-save-btn", "#instr-save-btn",
     "#conv-example-insert", "#instr-example-insert", "#conv-replace-default",
     "#input-save-btn", "#input-add-row", "#input-table input", "#input-table button",
     "#input-table select", "#plan-input-save-btn", "#plan-browse-btn", "#run-build-btn",
@@ -1065,6 +1136,11 @@
   }
 
   function jumpTo(jump) {
+    // `run`: an action, not a place -- run it here, in this mode ("Apply pre-flight" in Build switched to Apply).
+    if (jump.run) {
+      document.dispatchEvent(new CustomEvent("atoo:run", { detail: jump }));
+      return;
+    }
     if (jump.mode) activateMode(jump.mode);
     if (!jump.target) return;
     requestAnimationFrame(() => {
@@ -1119,9 +1195,10 @@
   // What is left of "bus 7 ('Vox Verb')'s pre-insert: ..." once the
   // strip prefix is off.
   const POSSESSIVE = /^'s\s+/;
-  // INFO codes that say how the reply was read -- build
+  // NOTE codes that say how the reply was read -- build
   // plumbing -- shown in their own closed fold. `finding_groups`
-  // decides; the page reads the list. Never an ERROR or a WARNING.
+  // decides; the page reads the list. Never an ERROR, a WARNING or an
+  // INFO.
   const BUILD_DETAILS = new Set(startup.build_detail_codes || []);
 
   function stripOf(finding) {
@@ -1217,8 +1294,17 @@
       const a = document.createElement("a");
       a.className = "btn btn-quiet dock-jump";
       a.href = jump.target || "#";
-      a.textContent = (jump.label || "Go there") + " →";
-      a.addEventListener("click", (ev) => { ev.preventDefault(); jumpTo(jump); });
+      a.textContent = (jump.label || "Go there") + (jump.run ? "" : " →");
+      a.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        // A jump that runs something where you are
+        // says it is running; the producer redraws its findings when done.
+        if (jump.run) {
+          a.textContent = jump.running || "Running…";
+          a.setAttribute("aria-disabled", "true");
+        }
+        jumpTo(jump);
+      });
       links.appendChild(a);
     });
     return links;
@@ -1278,7 +1364,7 @@
     // The severity, as a word, in the shared tint tag.
     const sev = document.createElement("span");
     sev.className = "sev sev-" + severity;
-    sev.textContent = severity === "error" ? "Error" : (severity === "warning" ? "Warning" : "Info");
+    sev.textContent = SEVERITY_LABEL[severity] || "Info";
     line.appendChild(sev);
     line.appendChild(document.createTextNode(" "));
     const [claim, rest] = splitClaim(finding);
@@ -1289,7 +1375,9 @@
     line.appendChild(document.createTextNode(" "));
     const claimEl = document.createElement("span");
     claimEl.className = "dock-claim";
-    claimEl.textContent = grouped ? row.claim : claim;
+    // One finding the server grouped (its `members`) is several items too,
+    // and takes the plural verb: "3 outputs never reach an output".
+    claimEl.textContent = grouped ? row.claim : (itemCount(finding) > 1 ? plural(claim) : claim);
     line.appendChild(claimEl);
     summary.appendChild(line);
     const chevron = document.createElement("span");
@@ -1429,11 +1517,15 @@
 
   // ---- the dock's sections --------------------------------
   //
-  //   the verdict      Ready to apply / Stale / Blocked, and three counts
+  //   the verdict      Ready to apply / Stale / Blocked, and four counts
   //   To check         errors, then warnings; desk before files
-  //   Advice           the critic's warnings: a second model's opinion,
-  //                    still WARNING and counted, never blocking Apply
-  //   Choices          every INFO but build details, folded
+  //   Advice           the critic's findings: a second model's opinion,
+  //                    INFO, never blocking Apply; a line
+  //                    of yours it quoted that the plan still does not
+  //                    carry out is a WARNING, and leads
+  //   To review        every INFO, open: what might need to
+  //                    go back into the plan, or be checked
+  //   Choices          every NOTE but build details, folded
   //   Build details    the plumbing, a second closed fold
   //
   // The words for a code ("3 strips: built from instructions.md, ...")
@@ -1478,9 +1570,11 @@
   const PLURAL_VERBS = { reaches: "reach", is: "are", has: "have", sends: "send", feeds: "feed",
     does: "do", takes: "take", carries: "carry", goes: "go", needs: "need", uses: "use",
     joins: "join", reads: "read", says: "say", keeps: "keep" };
+  // A "never" before the verb is kept: "3 outputs never reach an output".
   function plural(claim) {
-    const m = /^(\w+)\b/.exec(claim || "");
-    return m && PLURAL_VERBS[m[1]] ? PLURAL_VERBS[m[1]] + claim.slice(m[1].length) : claim;
+    const m = /^(never )?(\w+)\b/.exec(claim || "");
+    return m && PLURAL_VERBS[m[2]]
+      ? (m[1] || "") + PLURAL_VERBS[m[2]] + claim.slice(m[0].length) : claim;
   }
 
   function gather(entries, keyOf) {
@@ -1584,15 +1678,29 @@
     sub.className = "meta dock-verdict-sub";
     // A warning reads beside the verdict --
     // "Ready to apply · 1 to check" -- and never blocks Apply. A rebuild's
-    // change nobody asked for is one of them.
+    // change nobody asked for is one of them. The critic's
+    // advice counts by its level: its INFOs among the
+    // things to review, a line still not carried out among the things to
+    // check.
+    const toCheck = counts.check + counts.adviceWarnings;
+    const toReview = counts.review + counts.advice - counts.adviceWarnings;
     sub.textContent = blocked ? counts.errors + " error" + (counts.errors === 1 ? "" : "s")
-      : (counts.check ? "· " + counts.check + " to check" : "no errors");
+      : (toCheck ? "· " + toCheck + " to check"
+        : (toReview ? "· " + toReview + " to review" : "no errors"));
     head.appendChild(sub);
     dockVerdict.appendChild(head);
     const lines = document.createElement("ul");
     lines.className = "dock-verdict-lines";
     // A count is bold white when it is not zero, and dim when it is.
-    [[counts.check, "to check"], [counts.advice, "advice from the critic"],
+    // The Advice line says how its rows count beside the verdict, so a
+    // "· 1 to check" over "0 to check" reads: "3 advice from the critic:
+    // 1 to check, 2 to review".
+    const adviceInfos = counts.advice - counts.adviceWarnings;
+    const adviceWords = "advice from the critic" + (counts.adviceWarnings && adviceInfos
+      ? ": " + counts.adviceWarnings + " to check, " + adviceInfos + " to review"
+      : (counts.adviceWarnings ? ", to check" : (adviceInfos ? ", to review" : "")));
+    [[counts.check, "to check"], [counts.advice, adviceWords],
+      [counts.review, "to review"],
       [counts.choices, "notes on choices the build made"]].forEach(([n, words]) => {
       const li = document.createElement("li");
       if (!n) li.className = "is-zero";
@@ -1648,8 +1756,14 @@
 
     const entries = dockEntries();
     const active = entries.filter((entry) => !entry.resolved);
+    // INFO is to review; NOTE is a choice or a build detail.
     const isInfo = (entry) => severityRank(entry.finding.severity) >= SEVERITY_ORDER.info;
-    const isAdvice = (entry) => !isInfo(entry) && entry.finding.source === "critic";
+    const isNote = (entry) => severityRank(entry.finding.severity) >= SEVERITY_ORDER.note;
+    // The critic's findings are Advice at any level but NOTE: INFO, or a
+    // WARNING for a quoted line still not carried out. A
+    // plan built before that keeps its critic WARNINGs, and they are
+    // Advice too.
+    const isAdvice = (entry) => !isNote(entry) && entry.finding.source === "critic";
     // Desk findings before file findings, within a severity; otherwise
     // in the order the engine produced them, so ticking one never
     // shuffles its peers.
@@ -1657,9 +1771,10 @@
       severityRank(a.finding.severity) - severityRank(b.finding.severity)
       || (isDesk(a.finding) ? 0 : 1) - (isDesk(b.finding) ? 0 : 1) || a.order - b.order);
     const advice = active.filter(isAdvice).sort(bySeverity);
-    const infos = active.filter(isInfo).sort(bySeverity);
-    const details = infos.filter((entry) => BUILD_DETAILS.has(entry.finding.code));
-    const choices = infos.filter((entry) => !BUILD_DETAILS.has(entry.finding.code));
+    const review = active.filter((entry) => isInfo(entry) && !isNote(entry) && !isAdvice(entry));
+    const notes = active.filter(isNote);
+    const details = notes.filter((entry) => BUILD_DETAILS.has(entry.finding.code));
+    const choices = notes.filter((entry) => !BUILD_DETAILS.has(entry.finding.code));
 
     // Each section's count is the rows it draws: six
     // journal notes gathered into one "6 notes" row count once, as they
@@ -1667,10 +1782,12 @@
     // stands for.
     const checkRows = gather(check, checkKey);
     const adviceRows = advice.map((entry) => ({ entries: [entry] }));
+    const reviewRows = gather(review, infoKey);
     const choiceRows = gather(choices, infoKey);
     const detailRows = gather(details, infoKey);
     fill(dockActiveList, checkRows, false);
     fill(dockAdviceList, adviceRows, true);
+    fill(el("dock-review-list"), reviewRows, false);
     fill(dockInfoList, choiceRows, false);
     fill(dockDetailsList, detailRows, false);
     entries.filter((entry) => entry.resolved).forEach((entry) => {
@@ -1681,24 +1798,30 @@
 
     if (dockCheck) dockCheck.hidden = check.length === 0;
     if (dockAdvice) dockAdvice.hidden = advice.length === 0;
+    if (el("dock-review")) el("dock-review").hidden = review.length === 0;
     if (dockInfo) dockInfo.hidden = choices.length === 0;
     if (dockDetails) dockDetails.hidden = details.length === 0;
     const setText = (id, text) => { const node = el(id); if (node) node.textContent = text; };
     setText("dock-check-count", String(checkRows.length));
     setText("dock-advice-count", String(adviceRows.length));
+    setText("dock-review-count", String(reviewRows.length));
     setText("dock-info-count", String(choiceRows.length));
     setText("dock-details-count", String(detailRows.length));
 
     const resolved = entries.length - active.length;
     // The badge counts what needs a look -- errors and warnings, the
-    // critic's included -- not every row; in rows, as the
-    // sections below it count.
-    const needsLook = checkRows.length + adviceRows.length;
+    // critic's WARNINGs included -- not every row; in rows, as
+    // the sections below it count. The critic's INFOs are
+    // to review, as every INFO is.
+    const adviceWarnings = advice.filter((entry) => !isInfo(entry)).length;
+    const needsLook = checkRows.length + adviceWarnings;
     const counts = {
       rows: active.length,
       errors: entries.filter((entry) => entry.finding.severity === "error"
         && entry.finding.source !== "critic").length,
-      check: checkRows.length, advice: adviceRows.length, choices: choiceRows.length,
+      check: checkRows.length, advice: adviceRows.length, adviceWarnings,
+      review: reviewRows.length,
+      choices: choiceRows.length,
       stale: active.some((entry) => !!entry.finding.stale),
     };
     renderVerdict(counts);
@@ -1795,7 +1918,39 @@
   }
 
   function addFindings(list) {
-    (Array.isArray(list) ? list : [list]).forEach((f) => findings.push(Object.assign({}, f)));
+    const batch = (Array.isArray(list) ? list : [list]).map((f) => Object.assign({}, f));
+    // While the dock shows another state, a producer it set aside publishes
+    // into what was set aside (replacing its own), not into the view.
+    const aside = batch.filter((f) => setAside && setAside.producers.includes(f._producer));
+    if (aside.length) {
+      const replaced = new Set(aside.map((f) => f._producer));
+      setAside.kept = setAside.kept.filter((f) => !replaced.has(f._producer)).concat(aside);
+    }
+    batch.filter((f) => aside.indexOf(f) === -1).forEach((f) => findings.push(f));
+    renderFindings();
+  }
+
+  // Which state the dock's findings are for. Normally the
+  // plan's; after a Patch preview, the plan as the change would leave it:
+  // the plan's own findings are set aside (`producers`), not shown beside
+  // the change's, and come back when that state ends. Said in the subtitle.
+  const DOCK_SUBTITLE = "What needs a look, first";
+  let setAside = null;
+  function showFindingsFor(label, producers) {
+    if (!setAside) {
+      setAside = { producers: producers.slice(), kept: [] };
+      setAside.kept = findings.filter((f) => producers.includes(f._producer));
+      findings = findings.filter((f) => !producers.includes(f._producer));
+    }
+    el("dock-subtitle").textContent = DOCK_SUBTITLE + ": " + label;
+    renderFindings();
+  }
+  function showPlanFindings() {
+    if (setAside) {
+      findings = findings.concat(setAside.kept);
+      setAside = null;
+    }
+    el("dock-subtitle").textContent = DOCK_SUBTITLE;
     renderFindings();
   }
 
@@ -2067,7 +2222,11 @@
     if (editingStep.input_list) return;
 
     body.textContent = "";
-    inputColumns = (source && source.columns) || INPUT_COLUMNS;
+    // The server's one definition of the columns (`input_list.ALL_COLUMNS`),
+    // in order, and which are required.
+    inputColumns = (source && source.columns) || [];
+    requiredInputColumns = ((source && source.required) || []).filter((c) => c !== "phantom");
+    renderInputHead();
     // The table is the editor. It is drawn from `records` --
     // every row as written, read leniently -- so a list the engine's
     // loader refuses (`source.rows` is null, and the dock says which row)
@@ -2089,9 +2248,18 @@
     const toolbar = el("input-edit-toolbar");
     if (toolbar) toolbar.hidden = !loaded;
     inputListLoaded = loaded;
+    // New file on the tile, and "Create input.csv" under the empty message:
+    // only with a bundle open that has none (the server refuses to overwrite
+    // regardless; hiding them is the courtesy).
+    const canCreate = !!(bundle && source && source.state === "missing");
+    const tileNew = el("new-input-list");
+    if (tileNew) tileNew.hidden = !canCreate;
+    const createRow = el("input-create-row");
+    if (createRow) createRow.hidden = !canCreate;
     empty.hidden = loaded && records.length > 0 && !!(source && source.rows);
     if (!loaded) {
-      empty.textContent = "No input list. It is input.csv inside the show bundle.";
+      empty.textContent = "No input list yet. Create input.csv here to type the list in, "
+        + "or use Change file to copy one in.";
     } else if (!source.rows) {
       empty.textContent = records.length
         ? "This input list does not load as it stands -- the finding in the Findings panel names the "
@@ -2655,6 +2823,42 @@
     }
   }
 
+  async function createInputList() {
+    showBundleMessage("");
+    if (!(await checkServer())) return;
+    try {
+      const r = await fetch("/api/build/input-list/new", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        // It writes into the bundle, so it names the one this page shows
+        // (FR-6.11); a stale page is refused with a 409.
+        body: JSON.stringify({ expected_bundle: bundle ? bundle.directory : null }),
+      });
+      const data = await r.json();
+      if (!r.ok) {
+        if (r.status === 409 && data.stale) { markStale("bundle", data.error); return; }
+        showBundleMessage(data.error || "couldn't create input.csv", true);
+        return;
+      }
+      editingStep.input_list = false;
+      absorb(data);
+      activateStep("input_list");
+      showBundleMessage(data.message || "");
+    } catch (e) {
+      showBundleMessage(String(e), true);
+    }
+  }
+
+  ["new-input-list", "input-create-btn"].forEach((id) => {
+    const button = el(id);
+    if (button) {
+      button.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        createInputList();
+      });
+    }
+  });
+
   const newConventionsBtn = el("new-conventions");
   if (newConventionsBtn) {
     newConventionsBtn.addEventListener("click", (ev) => {
@@ -2692,6 +2896,25 @@
       button.textContent = showing ? "View table" : "View source";
     });
   });
+
+  // ---- Print -------------------------------------------------
+  // A black-on-white page of input.csv as saved, in a new tab: locked
+  // while there are unsaved changes, which it would not show.
+  const printBtn = el("input-print-btn");
+  if (printBtn) {
+    printBtn.addEventListener("click", () => {
+      window.open("/build/input-list/print", "_blank", "noopener");
+    });
+  }
+  // Looked up each time: setInputDirty may run before this line has.
+  function syncPrintButton(dirty) {
+    const printBtn = el("input-print-btn");
+    if (!printBtn) return;
+    printBtn.disabled = !inputListLoaded || !!dirty;
+    printBtn.title = !inputListLoaded ? "No input list to print"
+      : dirty ? "Save first: Print prints input.csv as saved"
+        : "A printable page of the input list, one row per input";
+  }
 
   const houseToggle = el("house-conv-toggle-btn");
   if (houseToggle) {
@@ -2752,24 +2975,52 @@
     },
   };
   const INPUT_TYPES = ["Mic", "DI", "Instrument", "Line", "Wireless"];
-  // input_list.CANONICAL_COLUMNS, in the order the table draws them.
-  // `patch` was `socket` before the rename (a file may still be headed
-  // that way; the server names the column `patch` in `values` either way,
-  // and a Save writes it back under the file's own header).
-  const INPUT_COLUMNS = ["order", "patch", "name", "category", "type", "model", "phantom", "preset", "notes",
-    "channel", "dca", "mute_group"];
-  const PATCH_COLUMNS = ["patch", "socket"];
-  // What the server says the columns are (`source.columns`), else those.
-  let inputColumns = INPUT_COLUMNS;
-  // The order step 02's table DRAWS them in, as its header does: the desk
-  // sheets' channel, DCA and mute-group columns beside the
-  // input's own, and the patch last, just before the row's ✕. The data
-  // keeps its own column names and order; only the table moves.
-  const INPUT_DISPLAY_ORDER = ["order", "channel", "name", "category", "type", "model", "phantom",
-    "dca", "mute_group", "preset", "notes"];
+  // The columns, in order, and the required ones, as the server defines
+  // them (`input_list.ALL_COLUMNS`, served as `source.columns`): step 02
+  // draws them in that order, its header included.
+  let inputColumns = [];
+  // The ones the loader refuses a row without; phantom is a checkbox, so
+  // never empty.
+  let requiredInputColumns = [];
+  // Each column's heading: the class its cells take, a title, its label.
+  const STAGEBOX_TITLE = "Your own label for the stage-box input, such as A 1 or Pink 12. "
+    + "Atoo carries it as written and never reads it as a socket: Patch is the socket.";
+  const INPUT_HEADS = {
+    order: ["col-order", "The band's own input number (their IEM split or stage-box order) -- it does not set the desk channel. '-' leaves the row out of the next build; it stays in input.csv.", "Order"],
+    channel: ["col-channel", "The desk channel: 1-40 or Aux 1-8. Empty, the conventions place it.", "Channel"],
+    patch: ["col-sock", "The socket this source is cabled into, or OFF for none. Empty, the build chooses one.", "Patch"],
+    name: ["", "", "Name"], category: ["", "", "Category"], type: ["", "", "Type"],
+    model: ["", "", "Model"], phantom: ["col-phantom", "", "Phantom"],
+    preset: ["col-preset", "A preset from Atoo's preset library. It wins over the conventions and instructions, as a stated patch does.", "Preset"],
+    dca: ["", "", "DCA"], mute_group: ["", "", "Mute group"], notes: ["col-notes", "", "Notes"],
+    stagebox: ["col-stagebox", STAGEBOX_TITLE, "Stagebox"],
+  };
+  function renderInputHead() {
+    const row = document.querySelector("#input-table thead tr");
+    if (!row || !inputColumns.length) return;
+    const hidden = (cls, text) => {
+      const th = document.createElement("th");
+      th.className = cls;
+      const span = document.createElement("span");
+      span.className = "visually-hidden";
+      span.textContent = text;
+      th.appendChild(span);
+      return th;
+    };
+    row.textContent = "";
+    row.appendChild(hidden("col-move", "Move"));
+    inputColumns.forEach((column) => {
+      const [cls, title, label] = INPUT_HEADS[column] || ["", "", column];
+      const th = document.createElement("th");
+      if (cls) th.className = cls;
+      if (title) th.title = title;
+      th.textContent = label;
+      row.appendChild(th);
+    });
+    row.appendChild(hidden("col-remove", "Insert or remove"));
+  }
   function inputDisplayColumns() {
-    const patch = inputColumns.filter((c) => PATCH_COLUMNS.indexOf(c) !== -1).slice(0, 1);
-    return INPUT_DISPLAY_ORDER.filter((c) => inputColumns.indexOf(c) !== -1).concat(patch);
+    return inputColumns;
   }
 
   function bundleDirectory() {
@@ -3336,11 +3587,9 @@
     return td;
   }
 
-  // Step 02's Order cell: the band's number, and a Skip box beside it.
-  // Ticking Skip writes `-` into the cell (and remembers the number it
-  // replaced, to put back on untick); typing `-` ticks it. The row is
-  // dimmed while it is skipped. The box has no data-col: the cell's
-  // <input data-col="order"> is the value Save sends, like every cell.
+  // Step 02's Order cell: the band's number, or `-` to skip the row (it
+  // stays in the file, the next build leaves it out, and the row is
+  // dimmed while it is skipped).
   function orderCell(value, isNew) {
     const td = document.createElement("td");
     td.className = "col-order";
@@ -3350,58 +3599,34 @@
     input.dataset.col = "order";
     input.dataset.original = isNew ? "" : value;
     input.value = value || "";
-    input.inputMode = "numeric";
     input.setAttribute("aria-label", "Band order number");
     input.title = "The band's own number for this input (their IEM split or stage-box "
-      + "order). It does not set the desk channel. '-' skips the row.";
-    const label = document.createElement("label");
-    label.className = "skip-toggle";
-    const box = document.createElement("input");
-    box.type = "checkbox";
-    box.className = "skip-box";
-    box.setAttribute("aria-label", "Skip this row in the next build");
-    label.title = "Skip: the row stays in input.csv and the next build leaves it out";
-    label.appendChild(box);
-    label.appendChild(document.createTextNode("Skip"));
+      + "order). It does not set the desk channel. '-' skips the row: it stays in "
+      + "input.csv and the next build leaves it out.";
     td.appendChild(input);
-    td.appendChild(label);
-    const changed = () => {
+    input.addEventListener("input", () => {
       input.dataset.touched = "1";
       syncSkip(td.closest("tr"));
       setInputDirty(true);
       markInputProblems();
       notifyInput("input-list");
-    };
-    box.addEventListener("change", () => {
-      if (box.checked) {
-        if (input.value.trim() !== SKIP_MARK) input.dataset.number = input.value.trim();
-        input.value = SKIP_MARK;
-      } else {
-        input.value = input.dataset.number || "";
-      }
-      changed();
     });
-    input.addEventListener("input", changed);
     return td;
   }
 
-  // A row's skip state, drawn: the box ticked and the row dimmed.
+  // A row's skip state, drawn: the row dimmed while its order is `-`.
   function syncSkip(tr) {
     if (!tr) return;
     const input = tr.querySelector('[data-col="order"]');
     const skipped = !!input && input.value.trim() === SKIP_MARK;
-    const box = tr.querySelector(".skip-box");
-    if (box) box.checked = skipped;
     tr.classList.toggle("row-skipped", skipped);
   }
 
-  // The columns the loader refuses a row without (input_list.py).
-  const REQUIRED_INPUT_COLUMNS = ["name", "category", "type"];
 
   function inputCell(column, value, isNew) {
     if (column === "order") return orderCell(value, isNew);
     if (column === "notes") return notesCell(value, isNew);
-    if (PATCH_COLUMNS.indexOf(column) !== -1) return patchCell(column, value, isNew);
+    if (column === "patch") return patchCell(column, value, isNew);
     const td = document.createElement("td");
     const input = document.createElement("input");
     input.dataset.col = column;
@@ -3418,7 +3643,7 @@
       input.type = "text";
       input.value = value || "";
       input.setAttribute("aria-label", column);
-      if (REQUIRED_INPUT_COLUMNS.indexOf(column) !== -1) {
+      if (requiredInputColumns.indexOf(column) !== -1) {
         // A new row says which cells it needs before Save,
         // not one finding per Save afterwards. markInputProblems outlines
         // the empty ones.
@@ -3429,6 +3654,9 @@
         td.className = "col-channel";
         input.title = "The desk channel this input goes on: 1-40, or Aux 1-8. Leave it empty and "
           + "the conventions place it. A second row on a channel makes it a stereo pair.";
+      } else if (column === "stagebox") {
+        td.className = "col-stagebox";
+        input.title = STAGEBOX_TITLE;
       } else if (column === "dca" || column === "mute_group") {
         input.title = (column === "dca" ? "The DCAs" : "The mute groups")
           + " this input's channel is in, by name, separated by ;";
@@ -3496,7 +3724,7 @@
       input.checked = on === true;
       if (on === true) show(prop("48V"));
       else if (on === null && text) show(document.createTextNode(text));
-    } else if (PATCH_COLUMNS.indexOf(column) !== -1) {
+    } else if (column === "patch") {
       td.className = "col-sock";
       if (text) {
         const chip = document.createElement("span");
@@ -3522,7 +3750,7 @@
     tr.dataset.key = String(++inputKeySeq);
     inputDisplayColumns().forEach((column) => {
       const v = values || {};
-      const value = column === "patch" && v.patch == null ? v.socket : v[column];
+      const value = v[column];
       tr.appendChild(readOnlyInputCell(column, value == null ? "" : String(value)));
     });
     syncSkip(tr);
@@ -3539,15 +3767,13 @@
     tr.appendChild(moveCell(tr));
     inputDisplayColumns().forEach((column) => {
       const v = values || {};
-      // A payload from before the rename names the patch `socket`.
-      const value = column === "patch" && v.patch == null ? v.socket : v[column];
-      tr.appendChild(inputCell(column, value || "", !!isNew));
+      tr.appendChild(inputCell(column, v[column] || "", !!isNew));
     });
     const td = document.createElement("td");
     td.className = "col-remove";
     const remove = document.createElement("button");
     remove.type = "button";
-    remove.className = "btn-icon";
+    remove.className = "btn-icon remove-row-btn";
     remove.title = "Remove row";
     remove.setAttribute("aria-label", "Remove row");
     remove.textContent = "✕";
@@ -3769,7 +3995,7 @@
     document.querySelectorAll("#input-rows tr").forEach((tr) => {
       const value = (col) => ((tr.querySelector('[data-col="' + col + '"]') || {}).value || "").trim();
       const problems = [];
-      REQUIRED_INPUT_COLUMNS.forEach((col) => {
+      requiredInputColumns.forEach((col) => {
         const cell = tr.querySelector('[data-col="' + col + '"]');
         const empty = !value(col);
         if (empty) problems.push(col + " is required");
@@ -3830,7 +4056,7 @@
     const planEditable = !!(planTable && planTable.dataset.editable === "1");
     ["input-save-btn", "plan-input-save-btn"].forEach((id) => {
       const save = el(id);
-      if (save) save.disabled = !dirty || !!stale;
+      if (save) save.disabled = !dirty || !!stale || inputSaving;
     });
     ["input-discard-btn", "plan-input-discard-btn"].forEach((id) => {
       const discard = el(id);
@@ -3845,6 +4071,7 @@
     });
     const lockReason = el("input-lock-reason");
     if (lockReason) lockReason.hidden = !inputListLoaded || !locked;
+    syncPrintButton(dirty);
     ["plan-input-save-btn", "plan-input-discard-btn"].forEach((id) => {
       const node = el(id);
       if (node) node.hidden = !dirty || !planEditable;
@@ -3892,7 +4119,7 @@
     if (column === "phantom") input.checked = !!value;
     else input.value = value == null ? "" : String(value);
     if (column === "notes") syncNoteButton(input.closest("td"));
-    if (PATCH_COLUMNS.indexOf(column) !== -1) syncPatchBadge(input.closest("td"));
+    if (column === "patch") syncPatchBadge(input.closest("td"));
     if (column === "order") syncSkip(tr);
     input.dataset.touched = "1";
     setInputDirty(true);
@@ -3902,7 +4129,9 @@
   }
 
   function removeInputRow(key) {
-    const button = inputRowElement(key) && inputRowElement(key).querySelector(".col-remove button");
+    // The Remove button, by its class: the cell holds Insert first, and a
+    // plain ".col-remove button" clicked Insert, adding a blank row.
+    const button = inputRowElement(key) && inputRowElement(key).querySelector(".remove-row-btn");
     if (button) button.click();
   }
 
@@ -3925,6 +4154,12 @@
           if (isNew || (input.dataset.touched && input.checked !== was)) {
             values.phantom = input.checked ? "TRUE" : "FALSE";
           }
+        } else if (column === "patch" && !isNew && !input.value.trim()
+                   && (input.dataset.original || "").trim()) {
+          // Clearing a patch that held a socket unpatches the channel: OFF,
+          // as outputs.csv says it. A blank cell would mean "leave it to the
+          // plan", and the plan would keep the socket.
+          values[column] = "OFF";
         } else if (isNew || input.value !== input.dataset.original) {
           values[column] = input.value;
         }
@@ -3933,7 +4168,25 @@
     });
   }
 
+  // One Save at a time (audit L128): step 02's Save and step 04's copy of it
+  // are both disabled while a request is out (`inputSaving`, declared with
+  // `stale`), so a double-click on either sends one.
   async function saveInputList() {
+    if (inputSaving) return;
+    inputSaving = true;
+    ["input-save-btn", "plan-input-save-btn"].forEach((id) => {
+      const save = el(id);
+      if (save) save.disabled = true;
+    });
+    try {
+      await saveInputListNow();
+    } finally {
+      inputSaving = false;
+      setInputDirty(editingStep.input_list);
+    }
+  }
+
+  async function saveInputListNow() {
     const source = buildSource("input_list");
     const save = el("input-save-btn");
     if (!source || !save) return;
@@ -3978,6 +4231,10 @@
           expected_sha256: source.sha256,
           expected_bundle: bundleDirectory(),
           rows: collectRows(),
+          // How many records this page read: a record no row
+          // names is removed, so the server refuses a count that is not
+          // the file's rather than drop rows this page never showed.
+          record_count: (source.records || []).length,
         }),
       });
       const data = await r.json();
@@ -4107,6 +4364,14 @@
 
   // ---- the contract later phases code against --------------------------
   window.Atoo = {
+    // Building markup as elements: setup.js and watch.js
+    // draw their tables with these.
+    h: h,
+    frag: frag,
+    // Step 02's note icon as a node, for step 04's note buttons.
+    noteIconNode: (text) => iconNode(noteIcon(text)),
+    // The severities, worst first, with their rank and their word.
+    severities: { names: SEVERITIES, order: SEVERITY_ORDER, label: SEVERITY_LABEL },
     activateMode: activateMode,
     // The segmented control's behaviour (see wireSeg): Apply mode uses it.
     wireSeg: wireSeg,
@@ -4115,14 +4380,19 @@
     // dicts, each optionally carrying a `jumps` list (see above).
     setFindings: setFindings,
     addFindings: addFindings,
-    clearFindings: () => setFindings([]),
+    // Clearing ends any other state too: a build starts the plan's afresh.
+    clearFindings: () => { setAside = null; el("dock-subtitle").textContent = DOCK_SUBTITLE; setFindings([]); },
     findings: () => findings.slice(),
+    // The findings of another state than the plan's (a Patch
+    // preview's), the plan's own set aside until `showPlanFindings`.
+    showFindingsFor: showFindingsFor,
+    showPlanFindings: showPlanFindings,
     // What the dock shows, one object per row (a finding two
     // passes published is shown once) -- for counting what is visible.
     shownFindings: shownFindings,
     // True for a finding the dock folds under Build details rather than
     // Choices (Apply's pre-flight line counts by those folds).
-    isBuildDetail: (f) => !!f && f.severity === "info" && BUILD_DETAILS.has(f.code),
+    isBuildDetail: (f) => !!f && f.severity === "note" && BUILD_DETAILS.has(f.code),
     // Open the dock (step 04's and Apply's "in Findings" link).
     revealDock: revealDock,
     // Watch's Make a show from this desk: New show... -> From a desk, with
@@ -4228,6 +4498,7 @@
       collect: collectRows,
       discard: discardInputList,
       dirty: () => !!editingStep.input_list,
+      saving: () => inputSaving,
       onChange: (fn) => { if (typeof fn === "function") inputListeners.push(fn); },
     },
   };

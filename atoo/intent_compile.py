@@ -1164,7 +1164,7 @@ class _Compile:
         return None
 
 
-_BOX_RE = re.compile(r"\bAES50[\s-]?([ABC])\b", re.IGNORECASE)
+_BOX_RE = re.compile(rf"(?<![\w-]){input_list_module.TEXT_BOX}", re.IGNORECASE)
 
 
 def input_boxes(conventions_text: str | None, input_list_text: str | None) -> tuple:

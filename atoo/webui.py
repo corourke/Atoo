@@ -39,7 +39,8 @@ checkbox and `confirm` is the button, and either alone previews. That is
 `atoo build --show` does, because it is that command. Three more
 write to disk and only to disk (2026-09-25): step 01's New file
 (`POST /api/build/conventions/new`) and step 03's
-(`POST /api/build/instructions/new`) each create an EMPTY file, never
+(`POST /api/build/instructions/new`) each create an EMPTY file, and step 02's
+(`POST /api/build/input-list/new`) one with its columns and no rows, never
 over an existing file (the example text beside each editor is a
 suggestion the page inserts only when asked, never written by these), and `POST /api/config/conventions-default` -- or
 New file's own checkbox -- changes the one `[conventions] default` line
@@ -156,7 +157,6 @@ from __future__ import annotations
 import asyncio
 import copy
 import hashlib
-import io
 import json
 import os
 import random
@@ -178,9 +178,13 @@ from pydantic import BaseModel
 
 from atoo.ai_provider import AI_NOT_RESPONDING
 from atoo import report as report_module
+from atoo import made_from
 from atoo import build_log as build_log_module
 from atoo import bundle, config, console_facts, firstrun, install_info
 from atoo import input_list as input_list_module
+from atoo import plan_history
+from atoo import findings_log
+from atoo import save as save_module
 from atoo import conventions_ref
 from atoo import conventions_text
 from atoo import plan_diff
@@ -194,7 +198,7 @@ from atoo import plan_schema as plan_schema_module
 from atoo.audit import (AuditRule, ConsoleState, DEFAULT_RULES, Finding,
                              coverage_caveat, position_label, read_console_state,
                              strip_label)
-from atoo.diagnostics import Diagnostic, Severity
+from atoo.diagnostics import Diagnostic, Severity, severity_names
 from atoo.metering import ClipStatus, ClipTracker
 from atoo.watch import (WatchEvent, WatchNote, finding_key, present_findings,
                         plan_notes, virtual_soundcheck_note, watch)
@@ -257,8 +261,7 @@ def is_demo_show(show: "bundle.Bundle | None") -> bool:
 # docstring says why) and the Watch page must not read the desk more
 # slowly than `atoo watch` does. `ConnectRequest.per_leaf` is the
 # opt-out, as `--per-leaf` is on the command line.
-_DEFAULT_READ_KWARGS = dict(channels=40, aux=8, buses=16, mains=4, matrices=8, dcas=16, mute_groups=8,
-                            bulk=True)
+_DEFAULT_READ_KWARGS = dict(console_facts.READ_COUNTS, bulk=True)
 
 #: `address_source` / `port_source` for a value typed into the bundle bar.
 #: The bar shows provenance for every address; after an edit the
@@ -513,6 +516,9 @@ class InputListSaveRequest(BaseModel):
     expected_sha256: Optional[str] = None
     expected_bundle: Optional[str] = None
     rows: list[dict] = []
+    # How many records the page read: a record no row names is
+    # removed, so a Save whose count is not the file's is refused.
+    record_count: Optional[int] = None
 
 
 class BusSheetSaveRequest(BaseModel):
@@ -524,6 +530,8 @@ class BusSheetSaveRequest(BaseModel):
     expected_sha256: Optional[str] = None
     expected_bundle: Optional[str] = None
     rows: list[dict] = []
+    # As `InputListSaveRequest.record_count`.
+    record_count: Optional[int] = None
 
 
 class OutputsSheetSaveRequest(BaseModel):
@@ -567,6 +575,8 @@ class SheetsCheckRequest(BaseModel):
     sheet: str
     expected_bundle: Optional[str] = None
     rows: list[dict] = []
+    # As `InputListSaveRequest.record_count`.
+    record_count: Optional[int] = None
 
 
 class BuildStopRequest(BaseModel):
@@ -642,16 +652,44 @@ class ApplyRunRequest(BaseModel):
     expected_plan_sha256: Optional[str] = None
 
 
-class PromoteRequest(BaseModel):
-    """The Patch screen's "Keep this in the show" --
-    `atoo patch --show DIR --promote REF`. `ref` is the journal entry's
-    id, as the stack row carries it. Without `confirm` it previews; with
-    it, it appends to the bundle's instructions.md and input.csv. It writes
-    the show's FILES, never the console, so it needs no arming -- and it is
-    a Setup write, so it answers this laptop's own browser only."""
+class BackOutRequest(BaseModel):
+    """Step 04's Back out: the show the page shows, refused
+    when the server has another open, as a Save is."""
 
-    ref: str
+    expected_bundle: Optional[str] = None
+
+
+class BuildChangesRequest(BaseModel):
+    """Build Changes in step 04: compile the rows saved, not
+    built, and preview what keeping them writes. Nothing is written."""
+
+    expected_bundle: Optional[str] = None
+
+
+class BuildChangesKeepRequest(BaseModel):
+    """Keep the standing Build Changes preview: `id` is its `id`. Writes
+    plan.json and the sheet cells that follow, never the desk."""
+
+    id: str = ""
+    expected_bundle: Optional[str] = None
+
+
+class PromoteRequest(BaseModel):
+    """The Patch screen's "Keep this in the show" -- `atoo patch --show DIR
+    --promote REF` (`promote.py`). `ref` is a written change's journal entry
+    id (History's row, or step 3's after a write); `keep_id` is the standing
+    Patch preview's instead (`review.keep_id`). Without `confirm` it
+    previews; with it, plan.json and the sheets the change touches are
+    written. It writes the show's FILES, never the console, so it needs no
+    arming -- and it is a Setup write, so it answers this laptop's own
+    browser only."""
+
+    ref: Optional[str] = None
+    keep_id: Optional[str] = None
     confirm: bool = False
+    # The show the page shows: a keep writes the show's files,
+    # so it is refused from a page showing another, as a Save is.
+    expected_bundle: Optional[str] = None
 
 
 class PatchRunRequest(BaseModel):
@@ -785,6 +823,12 @@ class NewInstructionsRequest(BaseModel):
     expected_bundle: Optional[str] = None
 
 
+class NewInputListRequest(BaseModel):
+    # Step 02's New file writes into the bundle, so it names the bundle the
+    # page showed, like step 03's.
+    expected_bundle: Optional[str] = None
+
+
 class NewWatchConditionsRequest(BaseModel):
     # Watch's New file: an empty watch.json in the open
     # bundle, the way step 03's New file makes an empty instructions.md --
@@ -894,19 +938,27 @@ class _WatchPresenter:
             return out
 
         current = {finding_key(f): row(f) for f in shown.alerts}
-        previous, self._previous = self._previous, current
+        previous = self._previous
+        # While the desk is unreachable the table is W006 alone,
+        # nothing is cleared, and the last table that reached it stays the
+        # one the next is compared with (`watch.watch` does the same).
+        unreachable = getattr(event, "unreachable", None)
+        self._previous = ({**previous, **current} if unreachable and previous is not None
+                          else current)
         if previous is None:
             new: list[dict] = []
             cleared: list[dict] = []
         else:
             new = [d for key, d in current.items() if key not in previous]
-            cleared = [d for key, d in previous.items() if key not in current]
+            cleared = ([] if unreachable else
+                       [d for key, d in previous.items() if key not in current])
         return {
             "type": "event",
             "iteration": event.iteration,
             "baseline": event.iteration == 0,
             "at": event.at,
-            "coverage_caveat": caveat,
+            "coverage_caveat": None if unreachable else caveat,
+            "unreachable": unreachable,
             "all_findings": list(current.values()),
             "new_findings": new,
             "cleared_findings": cleared,
@@ -927,9 +979,11 @@ def _embed_startup_json(html: str, tag_id: str, payload: object, script_src: str
     than a fetch the page makes after load. Two details, both learned the
     hard way here:
 
-    * **`</` is escaped.** A value containing that substring would
-      otherwise close the `<script>` tag early and put the rest of the
-      JSON into the document as markup.
+    * **`<`, `>` and `&` are escaped** as JSON's `\\u003c`, `\\u003e` and
+      `\\u0026`. A value containing `</script>` would otherwise
+      close the tag early and put the rest of the JSON into the document
+      as markup, and `<!--` can change how the parser reads the rest of
+      the tag. `JSON.parse` reads the escapes back as the characters.
     * **The blob goes BEFORE the page's own `<script src>`, not before
       `</body>`.** Both sit at the end of the document, and a plain
       (non-deferred) `<script src>` runs the moment the parser reaches
@@ -943,7 +997,8 @@ def _embed_startup_json(html: str, tag_id: str, payload: object, script_src: str
     is not in the page at all -- a page whose script moved, where "after
     everything" is the best guess left.
     """
-    text = json.dumps(payload).replace("</", "<\\/")
+    text = (json.dumps(payload).replace("<", "\\u003c").replace(">", "\\u003e")
+            .replace("&", "\\u0026"))
     tag = f'<script id="{tag_id}" type="application/json">{text}</script>\n'
     script_tag = f'<script src="{script_src}"></script>'
     if script_tag in html:
@@ -959,48 +1014,23 @@ def _load_plan_from_path(path: str) -> tuple[dict | None, str | None]:
     stderr: this is reached from `POST /api/plan/load`, a
     browser request, not a CLI failure path -- the caller turns the
     message into a JSON error body."""
+    from atoo import json_file
+
     try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f), None
-    except OSError as exc:
-        return None, f"couldn't read plan file {path!r}: {exc.strerror}"
-    except json.JSONDecodeError as exc:
-        return None, f"plan file {path!r} is not valid JSON: {exc}"
-
-
-#: A finding code that was renamed, old -> new, so a plan.json built
-#: before the rename shows the code the docs and the dock filter now use.
-RENAMED_CODES = {"output.no-socket": "output.no-patch"}
+        return json_file.read(path, "plan file"), None
+    except json_file.JsonFileError as exc:
+        return None, str(exc)
 
 
 def _plan_finding(raw: dict, source: str) -> dict:
     """One finding a plan carries in `meta`, as the dock's wire shape.
 
-    `meta.verify_findings` and `meta.critic_findings` already ARE
-    `Diagnostic.to_dict()` dicts for any plan built, so
-    this mostly passes them through. What it adds is for the plan.json
-    files already on someone's disk, which the page must still open:
-
-    * the critic's `kind` became `category` -- read either;
-    * an older critic finding has no `code`, and gets the
-      `critic.<category>` one it was later given;
-    * `critical` was a severity until 2026-09-23 and is `error` now;
-    * `output.no-socket` is `output.no-patch`;
-    * `source` is filled in from the block the finding was found in, so
-      the dock can say verify or critic for a plan that never said so.
-    """
+    `meta.verify_findings`, `meta.critic_findings` and `meta.build_findings`
+    are `Diagnostic.to_dict()` dicts, so this passes them through, filling
+    in `source` from the block the finding was found in so the dock can say
+    verify, critic or build."""
     finding = dict(raw)
-    # Renamed: what is missing is the patch, not the socket.
-    if finding.get("code") in RENAMED_CODES:
-        finding["code"] = RENAMED_CODES[finding["code"]]
-    if not finding.get("category") and finding.get("kind"):
-        finding["category"] = finding["kind"]
-    finding.pop("kind", None)
-    if finding.get("severity") == "critical":
-        finding["severity"] = "error"
     finding.setdefault("source", source)
-    if not finding.get("code"):
-        finding["code"] = f"{source}.{finding.get('category') or 'finding'}"
     return finding
 
 
@@ -1027,7 +1057,7 @@ def _plan_findings(plan: "dict | None", fresh_verify: "list[dict] | None" = None
         # plan built before then has neither key, which reads as none.
         out = [_plan_finding(f, "verify")
                for f in list(verify.get("errors") or []) + list(verify.get("warnings") or [])
-               + list(verify.get("info") or [])]
+               + list(verify.get("info") or []) + list(verify.get("note") or [])]
     out += [_plan_finding(f, "critic") for f in meta.get("critic_findings") or []]
     out += [_plan_finding(f, "build") for f in meta.get("build_findings") or []]
     out += _rebuild_findings(plan)
@@ -1124,15 +1154,6 @@ def _patch_key(raw: object) -> "str | None":
         return None
     parsed = input_list_module.parse_socket_spec(raw)
     return f"{parsed[0]} {parsed[1]}" if parsed else None
-
-
-def _patch_values(values: dict, column: str) -> dict:
-    """A record's `values` with its patch column under the name `patch`
-    -- `column` is the name the file's header uses for it."""
-    if column == input_list_module.PATCH_COLUMN:
-        return values
-    return {(input_list_module.PATCH_COLUMN if key == column else key): value
-            for key, value in values.items()}
 
 
 def _channel_display(plan: "dict | None") -> list[dict]:
@@ -1350,36 +1371,12 @@ def _plan_payload(plan: "dict | None", path: "str | None",
 # count with a sample behind a disclosure, exactly as version H draws it.
 _APPLY_GROUP_SAMPLE = 250
 
-# The first words of `apply.ApplyResult.summary()`'s aborted branch. See
-# `_apply_abort_reason`.
-_APPLY_ABORT_PREFIX = "ABORTED: lost the connection to the console ("
 
 
 def _stop_duration(seconds: float) -> str:
     from atoo.progress import fmt_duration
 
     return fmt_duration(seconds)
-
-
-def _apply_abort_reason(log: "list[str]") -> "str | None":
-    """Why an apply stopped early, read back out of the run's own output.
-
-    `apply_plan` puts `aborted`/`abort_reason` on its result and
-    `ApplyResult.summary()` prints them, but `_write_journal` does not
-    record them -- so a journal read back off disk cannot tell a run that
-    lost the desk half way from one that finished. The command said it out
-    loud, and the run's log is that command's own stdout, so this reads it
-    there rather than inventing a second channel for it.
-
-    Coupled to one literal in `apply.py`, and pinned: the test builds a
-    genuinely aborted `ApplyResult`, calls its real `summary()`, and
-    feeds the result to this function.
-    """
-    for line in log:
-        line = line.rstrip()
-        if line.startswith(_APPLY_ABORT_PREFIX) and line.endswith(")."):
-            return line[len(_APPLY_ABORT_PREFIX):-2]
-    return None
 
 
 def _apply_group(key: str, label: str, records: list) -> dict:
@@ -1420,8 +1417,7 @@ def _write_records(journal: dict) -> list:
     ]
 
 
-def _apply_payload(journal: dict, journal_path: "str | None",
-                   abort_reason: "str | None") -> dict:
+def _apply_payload(journal: dict, journal_path: "str | None") -> dict:
     """One apply run, as the journal view renders it.
 
     The journal on disk is the source, because it is the artifact the run
@@ -1446,8 +1442,10 @@ def _apply_payload(journal: dict, journal_path: "str | None",
         writes=writes,
         journal_path=journal_path,
         warnings=list(journal.get("warnings") or []),
-        aborted=abort_reason is not None,
-        abort_reason=abort_reason,
+        # The journal says whether its run stopped partway.
+        aborted=bool(journal.get("aborted")),
+        abort_reason=journal.get("abort_reason"),
+        stopped=bool(journal.get("stopped")),
         replies_discarded=int(journal.get("replies_discarded") or 0),
         replies_used=int(journal.get("replies_used") or 0),
         scope=journal.get("scope"),
@@ -1494,6 +1492,8 @@ def _apply_payload(journal: dict, journal_path: "str | None",
         "summary": result.summary(),
         "aborted": result.aborted,
         "abort_reason": result.abort_reason,
+        "stopped": result.stopped,
+        "landed": len(result.landed),
         # Grouped for reading (FR-X.15c): "ch 1-23 (23 channels): patch
         # socket was not stated ..." once, not twenty-three times. The
         # journal on disk keeps one line per strip.
@@ -1544,10 +1544,10 @@ def _apply_findings(payload: dict, address: str) -> list[dict]:
     counts = payload["counts"]
     findings = []
     check = payload.get("model_check") or {}
-    if check.get("message") and check.get("severity") in ("info", "warning"):
+    if check.get("message") and check.get("severity") in ("info", "note", "warning"):
         findings.append(Diagnostic(
             severity=Severity(check["severity"]),
-            code=check.get("code") or "apply.desk-model",
+            code=check["code"],
             message=check["message"],
             where="Apply", source="apply",
         ).to_dict())
@@ -1578,16 +1578,16 @@ def _apply_findings(payload: dict, address: str) -> list[dict]:
     # the dock became the one place findings are read.
     for line in payload.get("warnings") or []:
         text = str(line)
-        note = text.startswith("INFO ")
+        note = text.startswith("NOTE ")
         findings.append(Diagnostic(
-            severity=Severity.INFO if note else Severity.WARNING,
+            severity=Severity.NOTE if note else Severity.WARNING,
             code="apply.journal-note" if note else "apply.journal-warning",
             message=text[5:] if note else text,
             where="Apply", source="apply",
         ).to_dict())
     if not payload["dry_run"] and payload.get("journal_path"):
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="apply.journalled",
+            severity=Severity.NOTE, code="apply.journalled",
             message=f"{counts['written']} address(es) written to {address}, each recorded "
                     f"with the value it had before this run in {payload['journal_path']}. "
                     f"`atoo undo {payload['journal_path']}` reverses this run.",
@@ -1624,6 +1624,19 @@ def _withheld_groups(addresses: list) -> list[dict]:
     return [{"base": base, "count": count} for base, count in groups.items()]
 
 
+def _no_tiles_note(review: dict) -> str:
+    """The legend's line for a Patch preview drawn without tiles: a change
+    that was refused has nothing to write, so there is nothing for Detail to
+    show."""
+    preflight = review.get("preflight") or {}
+    refused = [c for c in review.get("changes", [])
+               if c.get("kind") in ("renumbered", "unplaceable", "refused")]
+    if refused or preflight.get("refusal") or review.get("blocked") or review.get("collisions"):
+        return ("This change was refused, so it writes nothing and the tiles open nothing. "
+                "Findings says why.")
+    return "The tiles open nothing: this preview has no writes to show."
+
+
 def _patch_findings(review: "dict | None", payload: "dict | None",
                     address: str) -> list[dict]:
     """What one patch puts in the findings dock, on top of the journal's
@@ -1657,14 +1670,44 @@ def _patch_findings(review: "dict | None", payload: "dict | None",
         preflight = review.get("preflight") or {}
         if preflight.get("refusal"):
             lines = [line for line in preflight["refusal"].splitlines() if line.strip()]
+            message = lines[-1] if lines else preflight["refusal"]
+            fix = "the review's pre-flight panel lists every socket in full."
+            # A change refused because the plan it leaves does not verify: the errors it was refused for are findings, each
+            # with its own place, above the refusal -- and the refusal says
+            # they are here, not "listed above" as the command's output has it.
+            # A socket refusal names its sockets itself, so it stands alone.
+            errors = [{**f, "source": f.get("source") or "patch-preflight"}
+                      for f in ((preflight.get("verify") or {}).get("findings") or [])
+                      if f.get("severity") == "error"
+                      ] if preflight.get("refusal_code") == "amend.verify-failed" else []
+            if errors:
+                findings.extend(errors)
+                message = message.replace(", listed above.", ", in Findings above this line.")
+                fix = ("each error is a finding above this one; the review's pre-flight "
+                       "panel lists them too.")
             findings.append(Diagnostic(
                 severity=Severity.ERROR,
                 code=preflight.get("refusal_code") or "patch.preflight",
-                message=lines[-1] if lines else preflight["refusal"],
+                message=message,
                 where=where, source="patch",
-                fix="the review's pre-flight panel lists every socket, or every verify "
-                    "error, in full.",
+                fix=fix,
             ).to_dict())
+        refused = bool(blocked or preflight.get("refusal") or review.get("blocked"))
+        if review.get("mode") == "patch" and not refused:
+            # A patch's notes are findings, once, in the pane, not a
+            # list in the review -- what the change chose (INFO), what to look at
+            # (a warning), and what the pre-flight's verify says of the plan as the
+            # change leaves it. A refused change leaves the plan as it is, so it
+            # says only why it was refused.
+            findings.extend(Diagnostic(severity=Severity.NOTE, code="patch.info", message=line,
+                                       where=where, source="patch").to_dict()
+                            for line in review.get("infos") or [])
+            findings.extend(Diagnostic(severity=Severity.WARNING, code="patch.note", message=line,
+                                       where=where, source="patch").to_dict()
+                            for line in review.get("warnings") or [])
+            verify = (preflight or {}).get("verify") or {}
+            findings.extend({**f, "source": f.get("source") or "patch-preflight"}
+                            for f in verify.get("findings") or [])
         if review.get("collisions"):
             findings.append(Diagnostic(
                 severity=Severity.ERROR, code="patch.collision",
@@ -1684,7 +1727,18 @@ def _patch_findings(review: "dict | None", payload: "dict | None",
                 fix="the run log names each one with its before and after values.",
             ).to_dict())
     if payload is not None:
-        findings.extend(_apply_findings(payload, address))
+        journal = _apply_findings(payload, address)
+        if review is not None and review.get("mode") == "patch":
+            # Once: a socket the pre-flight's verify already says is shared
+            # (`patch.socket-shared`, which names the strip) is not said again
+            # in the journal's own words ("LCL 17 feeds 2 strips ...").
+            shared = {" ".join(f.get("message", "").split()[:2]) for f in findings
+                      if f.get("code") == "patch.socket-shared"}
+            journal = [f for f in journal
+                       if not (f.get("code") == "apply.journal-warning"
+                               and " feeds " in f.get("message", "")
+                               and " ".join(f["message"].split()[:2]) in shared)]
+        findings.extend(journal)
     return findings
 
 
@@ -1781,7 +1835,7 @@ def _drafted_watchlist_finding(path: Path, before: set, display: str) -> "dict |
     if not added:
         return None
     return Diagnostic(
-        severity=Severity.INFO, code="build.watchlist-drafted",
+        severity=Severity.NOTE, code="build.watchlist-drafted",
         message=f"{len(added)} condition(s) drafted into {display} ({', '.join(added)}). "
                 'They are marked "source": "drafted" and merged, never written over the '
                 "top -- nothing watches until you start a watch session.",
@@ -2040,31 +2094,6 @@ def _new_conventions_suggestion() -> str:
     return DEFAULT_NEW_CONVENTIONS
 
 
-def _outputs_rows_written(rows: list[dict], plan: "dict | None") -> list[dict]:
-    """`outputs.csv` as a Save writes it: one row per socket the plan now
-    patches (a run typed as one row is written a row per socket), in the desk's output order and words, each with the notes its
-    row was given, and one for each socket a row took OFF (its Remove row
-    button), which stays, so a rebuild leaves the socket disconnected over the
-    conventions. With no plan to say it, the rows as typed."""
-    from atoo import outputs_sheet
-
-    if plan is None:
-        return rows
-    notes, off = {}, set()
-    for _line, row in outputs_sheet.expand_rows(rows)[0]:
-        socket = outputs_sheet.parse_output(row.get("output"))
-        if socket is not None and row.get("notes"):
-            notes[socket] = row["notes"]
-        if socket is not None and (row.get("source") or "").strip().upper() == outputs_sheet.OFF:
-            off.add(socket)
-    found = outputs_sheet.output_sources(plan)
-    return [{"output": outputs_sheet.format_output(*socket),
-             "source": (outputs_sheet.source_words(*found[socket]) if socket in found
-                        else outputs_sheet.OFF),
-             "notes": notes.get(socket, "")}
-            for socket in sorted(set(found) | off, key=lambda key: outputs_sheet.socket_order(*key))]
-
-
 def _display_path(path: Path, show: "bundle.Bundle | None") -> str:
     """The path as version H writes it on a tile: `touringband/input.csv`
     for a file in the open bundle, `~/house-rules.md` for one under the
@@ -2115,16 +2144,8 @@ def _read_text_source(path: "Path | None") -> tuple[str | None, str | None]:
         return None, f"{path} is not text this can read: {exc}"
 
 
-def _raw_text(path: "Path | None") -> "str | None":
-    """A file's text exactly as its bytes say -- no newline translation,
-    unlike `Path.read_text`, which reads ``\\r\\n`` as ``\\n``. What a Save
-    splices into, so a CRLF file stays CRLF. None when unreadable."""
-    if path is None:
-        return None
-    try:
-        return path.read_bytes().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        return None
+# A file's exact text (no newline translation), as a Save splices into it.
+_raw_text = save_module.raw_text
 
 
 def _input_list_payload(path: "Path | None", text: str | None,
@@ -2146,7 +2167,7 @@ def _input_list_payload(path: "Path | None", text: str | None,
     the absolute path: a finding is what a user
     pastes when asking for help, and the home folder is not its business.
     """
-    from atoo.input_list import CANONICAL_COLUMNS, InputListError, parse_input_list
+    from atoo.input_list import InputListError, NoInputRows, parse_input_list
 
     if text is None:  # nothing at that path -- an ordinary "Missing" tile
         return None, None
@@ -2154,6 +2175,18 @@ def _input_list_payload(path: "Path | None", text: str | None,
         # Every row, the skipped ones too (`-` in `order`): the editor shows
         # and saves the whole file, and a skipped row is dimmed, not hidden.
         rows = parse_input_list(text, include_skipped=True)
+    except NoInputRows:
+        # The columns and no rows: how a new list starts (step 02's New file).
+        # The file is fine and the list is empty, so the page draws the empty
+        # table with + Add row and says so at INFO; a build still refuses it.
+        return [], Diagnostic(
+            severity=Severity.INFO,
+            code="input-list.no-rows",
+            message="the input list has its columns and no rows yet",
+            where=_display_path(path, show) if path else "input list",
+            fix="press + Add row on step 02, type the inputs, then Save",
+            source="build",
+        )
     except InputListError as exc:
         return None, Diagnostic(
             severity=Severity.ERROR,
@@ -2163,10 +2196,9 @@ def _input_list_payload(path: "Path | None", text: str | None,
             fix="correct the row this names, then press Reload on the Input list tile",
             source="build",
         )
-    return [
-        {column: getattr(row, column) for column in CANONICAL_COLUMNS}
-        for row in rows
-    ], None
+    # Every column (`input_list.ALL_COLUMNS`), as the file's cells say it: a
+    # channel, DCA or mute-group cell is never dropped.
+    return [row.cells() for row in rows], None
 
 
 def _resolved_conventions_status(path: Path, text: str):
@@ -2197,7 +2229,7 @@ def _resolved_conventions_status(path: Path, text: str):
                    f"model call.{off}")
     return ({"path": str(state.path), "display_path": state.path.name, "state": state.state,
              "reason": state.reason},
-            Diagnostic(severity=Severity.INFO, code="build.resolved-conventions",
+            Diagnostic(severity=Severity.NOTE, code="build.resolved-conventions",
                        message=message, where="conventions", source="build",
                        fix=f"read {state.path.name} beside this file; `atoo resolve` "
                            "makes it again"))
@@ -2311,8 +2343,11 @@ def _build_source_payload(
     elif slot == "input_list":
         rows, row_finding = _input_list_payload(path, text, show)
         payload["rows"] = rows
-        payload["columns"] = (list(input_list_module.CANONICAL_COLUMNS)
-                              + list(input_list_module.SHEET_COLUMNS))
+        # The one definition: the page draws step 02 in this
+        # order, checks the required ones, and Build 04 draws `table_columns`.
+        payload["columns"] = list(input_list_module.ALL_COLUMNS)
+        payload["required"] = list(input_list_module.REQUIRED_COLUMNS)
+        payload["table_columns"] = list(input_list_module.TABLE_COLUMNS)
         # Step 02's editor reads the file leniently: every
         # record as written, by the header's own column names, with its
         # position in the file -- so a list the loader refuses can still
@@ -2323,24 +2358,25 @@ def _build_source_payload(
             payload["header"] = header
             # `patch_key` ("A 4", or None when the cell does not parse):
             # what step 04 joins a row to a plan channel by -- the same key
-            # `_channel_display` gives each channel's patch. `socket_key`
-            # .
-            #
-            # `values` always calls the patch column `patch`, whatever the
-            # file's header says (`socket` in a list written before the rename):
-            # the page knows one name, and a Save maps it back onto the
-            # header the file has (`source_edit.splice_input_list`), so
-            # the header is never rewritten. `header` stays as written.
-            column = input_list_module.patch_column(header)
+            # `_channel_display` gives each channel's patch.
             payload["records"] = [
-                {"line": i, "values": _patch_values(record.values, column),
-                 "patch_key": _patch_key(record.values.get(column))}
+                {"line": i, "values": record.values,
+                 "patch_key": _patch_key(record.values.get(input_list_module.PATCH_COLUMN))}
                 for i, record in enumerate(records)
             ]
         else:
             payload["header"], payload["records"] = [], []
         if row_finding is not None:
             findings.append(row_finding)
+        # Header cells that are none of Atoo's columns (`Desc`, `Mic`): said
+        # as soon as the list is on step 02, not only at the first build, so a
+        # column meant as `model` is seen where its cells show up empty. A
+        # build says the same NOTE (`cli._build`); the dock folds the two.
+        if text is not None:
+            unread = input_list_module.unread_columns_finding(
+                text, _display_path(path, show) if path else "input list")
+            if unread is not None:
+                findings.append(unread)
         if not present and read_error is None:
             todo = ("No input list yet: Change file copies one into the show."
                     if path else "Open or create a show first.")
@@ -2437,7 +2473,7 @@ def _recorded_conventions_findings(
 
     if how == "absolute":
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="build.recorded-conventions-moved",
+            severity=Severity.NOTE, code="build.recorded-conventions-moved",
             message=(f"{plan_display} records its conventions file as "
                      f"{recorded.get('bundle_relative_path')} relative to the bundle, which "
                      f"is not there; found it at its recorded absolute path {recorded_path} "
@@ -2466,7 +2502,7 @@ def _recorded_conventions_findings(
     if from_plan and config_conventions is not None \
             and not conventions_ref.same_file(recorded_path, config_conventions):
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="build.conventions-from-plan",
+            severity=Severity.NOTE, code="build.conventions-from-plan",
             message=(f"Showing {_display_path(recorded_path, show)}, the conventions file "
                      f"{plan_display} was built from -- not "
                      f"{_display_path(config_conventions, None)}, which "
@@ -2480,7 +2516,7 @@ def _recorded_conventions_findings(
     elif not from_plan and shown is not None \
             and not conventions_ref.same_file(shown, recorded_path):
         findings.append(Diagnostic(
-            severity=Severity.INFO, code="build.conventions-not-plan",
+            severity=Severity.NOTE, code="build.conventions-not-plan",
             message=(f"Showing {shown}, typed into this tile -- not "
                      f"{_display_path(recorded_path, show)}, the conventions file "
                      f"{plan_display} was built from."),
@@ -2641,6 +2677,15 @@ def _build_payload(
         "read_only": demo,
         "stack": stack,
         "plan_freshness": freshness,
+        # The plan the last Save, Keep or build replaced, which
+        # step 04's Back out puts back. Absent once backed out.
+        "plan_previous": bool(show is not None and not demo
+                              and (show.directory / bundle.PLAN_PREVIOUS).is_file()),
+        # What Rebuild Plan discards from a captured plan, one
+        # line a kind, by strip: the dialog it asks with says them. Empty for
+        # a built plan, whose facts a rebuild derives again.
+        "rebuild_discards": (made_from.discards_lines(bundle_plan)
+                             if isinstance(bundle_plan, dict) else []),
         # A build is a model call: whether one is set up, so Build plan and
         # Rebuild are locked, saying why, before anything is pressed.
         "build_model": dict(zip(("ready", "why"), _build_model_state())),
@@ -2859,6 +2904,8 @@ def console_provider_factory(
     name_refresh: int = 1,
     plan: dict | None = None,
     clip_detection: bool = True,
+    expected_desks: "list[dict] | None" = None,
+    expected_from: str = "",
 ) -> tuple[StateProvider, Callable[[], None]]:
     """`clip_detection`: also listen to the console's meters
     for clips (`atoo.metering`), which adds L003 and one INFO to every
@@ -2884,6 +2931,13 @@ def console_provider_factory(
     if identity is None:
         console.close()
         raise ConsoleUnreachable(f"no reply from {ip}:{port} -- is the console reachable, and is its OSC remote enabled?")
+    if identity.is_socket_error:
+        # The socket-error branch `cli._open_console` has, which
+        # never reached this copy of the connect sequence. A SOCKET_ERROR reply is
+        # truthy, so a desk the network could not reach started a Watch
+        # whose every pass read nothing and reported a clean desk.
+        console.close()
+        raise ConsoleUnreachable(f"couldn't reach {ip}:{port} -- {identity.args[0]}")
 
     kwargs = dict(_DEFAULT_READ_KWARGS)
     kwargs.update(read_kwargs or {})
@@ -2926,7 +2980,38 @@ def console_provider_factory(
             stop_listening()
             console.close()
 
+    # The desk that answered, against the desks the open show's
+    # journals were written to -- W007, a warning every pass, never a refusal.
+    # Carried on the provider so the session can add it to its notes.
+    if expected_desks:
+        from atoo.journal_stack import desk_from_identity
+        from atoo.watch import other_desk_finding
+
+        finding = other_desk_finding(desk_from_identity(identity.args, ip, port),
+                                     expected_desks, expected_from)
+        if finding is not None:
+            inner = provider
+
+            def provider() -> ConsoleState:
+                return inner()
+
+            provider.desk_finding = finding
     return provider, closer
+
+
+#: How many frames a Watch tab may have waiting before the oldest is dropped.
+SUBSCRIBER_BACKLOG = 64
+
+
+def _offer(q: "asyncio.Queue", payload: dict) -> None:
+    """Put `payload` on a tab's queue, on the event loop's thread, dropping
+    the oldest frame when the tab has fallen that far behind."""
+    if q.full():
+        try:
+            q.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+    q.put_nowait(payload)
 
 
 class WatchSession:
@@ -2944,16 +3029,33 @@ class WatchSession:
     replayed to a page opened afterwards, read as a session still
     running: Start disabled and the pill on Watching while `/api/status`
     said `running: false` (found while checking in Chromium).
+
+    Each Start's loop has its own stop event and its own generation, and
+    Stop moves the generation on. A loop still inside a read when it is
+    stopped (a full desk's pass is several seconds) finishes that read and
+    ends; nothing it does after Stop reaches the page or the session's
+    state, and the next Start's loop waits for it, on its own thread, before
+    it opens the desk. One shared event, cleared by Start, let such a loop
+    run on beside the new one.
     """
 
     def __init__(self) -> None:
         self._thread: threading.Thread | None = None
         self._stop = threading.Event()
         self._lock = threading.Lock()
+        # Held while the session's live state is changed: Stop moving the
+        # generation on, and a loop publishing what it read, so a loop
+        # cannot publish across a Stop.
+        self._fence = threading.RLock()
+        self._generation = 0
+        self._stopped_thread: threading.Thread | None = None
+        # Whether the session's findings log still waits for its footer,
+        # which Stop writes (an error ends it without one).
+        self._findings_open = False
         self._subscribers: set[asyncio.Queue] = set()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._last_payload: dict | None = None
-        self._findings_sink: io.StringIO | None = None
+        self._findings_sink: "findings_log.RecentLines | None" = None
         self._findings = None
         self.running = False
         self.label = ""
@@ -2986,11 +3088,14 @@ class WatchSession:
         self._readings = 0
 
     def subscribe(self, loop: asyncio.AbstractEventLoop) -> asyncio.Queue:
-        q: asyncio.Queue = asyncio.Queue()
+        # Bounded: a tab that stops reading must not grow the
+        # server's memory. Each frame is the whole state, so a full queue
+        # drops its oldest and the tab catches up with the newest.
+        q: asyncio.Queue = asyncio.Queue(maxsize=SUBSCRIBER_BACKLOG)
         with self._lock:
             self._subscribers.add(q)
         if self._last_payload is not None:
-            loop.call_soon_threadsafe(q.put_nowait, self._last_payload)
+            loop.call_soon_threadsafe(_offer, q, self._last_payload)
         return q
 
     def unsubscribe(self, q: asyncio.Queue) -> None:
@@ -3053,19 +3158,25 @@ class WatchSession:
         change to the file after Start is said at INFO (W004), since the
         binding is made once and does not follow a rebuild."""
         self._halt()
+        previous = self._stopped_thread
         self._plan_changed = plan_notes(plan_path)
         self.plan_path = str(plan_path) if plan_path is not None else None
+        self._desk_finding = None
         self._sheet_read = None
-        self._stop.clear()
+        # This loop's own event: the old loop keeps the one Stop set.
+        stop = self._stop = threading.Event()
+        generation = self._generation
         # What this session finds, kept for "Save findings" (the
         # same lines `atoo watch --findings-log` appends) until the next Start.
-        from atoo import findings_log, install_info
+        from atoo import install_info
 
-        self._findings_sink = io.StringIO()
+        # The session's log for Save findings, kept to its last passes: a Watch left running for days stays bounded.
+        self._findings_sink = findings_log.RecentLines()
         self._findings = findings_log.FindingsLog(
             self._findings_sink, findings_log.header_line(
                 install=install_info.describe().payload(), console=label, identity=None,
                 plan=None, conditions=None, started=findings_log._now()))
+        self._findings_open = True
         self._base_rules = list(DEFAULT_RULES) if rules is None else list(rules)
         self.virtual_soundcheck = bool(virtual_soundcheck)
         rules = self._effective_rules(self._base_rules)
@@ -3078,8 +3189,10 @@ class WatchSession:
         # the session's first event -- a page that last heard "not
         # running" drops events until it does.
         self._announce()
-        self._thread = threading.Thread(target=self._run, args=(provider_factory, interval, rules,
-                                                                  notes), daemon=True)
+        self._thread = threading.Thread(
+            target=self._run, args=(provider_factory, interval, rules, notes),
+            kwargs={"stop": stop, "generation": generation, "previous": previous,
+                    "findings": self._findings}, daemon=True)
         self._thread.start()
 
     def replace_rules(self, rules: list[AuditRule], watch_path: str) -> bool:
@@ -3143,20 +3256,39 @@ class WatchSession:
         self._announce()
 
     def _halt(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
+        """Stop the running loop, at once. It is not waited for: a loop
+        inside a read finishes that read and ends, and the generation moved
+        on here keeps everything it does after this from the page and the
+        session. The next Start's loop waits for it before opening the desk,
+        on its own thread, so neither Start nor Stop holds the server while
+        a pass reads."""
+        with self._fence:
+            self._generation += 1
             self._stop.set()
-            self._thread.join(timeout=5)
-        self._thread = None
-        self.running = False
-        # Off again for the next Start: a switch left on must not carry a
-        # forgotten Virtual soundcheck into a live show.
-        self.virtual_soundcheck = False
-        self._plan_changed = None
-        # After the join, so the stopped loop cannot write it back. A
-        # stopped session's last event is not news to anyone: a page
-        # opened (or a socket reconnecting) after Stop must not be handed
-        # it, or it shows the old findings and believes Watch is running.
-        self._last_payload = None
+            # The footer, here and not in the loop: Stop answers before a
+            # loop inside a read has ended, and Save findings straight after
+            # must find the log closed.
+            if self._findings is not None and self._findings_open:
+                self._findings.close_footer("stopped")
+                self._findings_open = False
+            if self._thread is not None:
+                # The loop the next Start's loop waits for. Each loop waits
+                # for the one before it, so the last one stopped is enough.
+                self._stopped_thread = self._thread
+            self._thread = None
+            self.running = False
+            # Off again for the next Start: a switch left on must not carry a
+            # forgotten Virtual soundcheck into a live show.
+            self.virtual_soundcheck = False
+            self._plan_changed = None
+            # A stopped session's last event is not news to anyone: a page
+            # opened (or a socket reconnecting) after Stop must not be handed
+            # it, or it shows the old findings and believes Watch is running.
+            self._last_payload = None
+
+    def _live(self, generation: "int | None") -> bool:
+        """Whether a loop of `generation` is still this session's."""
+        return generation is None or generation == self._generation
 
     def _announce(self) -> None:
         """Tell every open tab what `/api/status` now says. Not kept for
@@ -3166,14 +3298,29 @@ class WatchSession:
 
     def _run(self, provider_factory: ProviderFactory, interval: float,
              rules: list[AuditRule] | None = None,
-             notes: "list[WatchNote] | None" = None) -> None:
+             notes: "list[WatchNote] | None" = None, *,
+             stop: "threading.Event | None" = None, generation: "int | None" = None,
+             previous: "threading.Thread | None" = None, findings=None) -> None:
+        stop = stop if stop is not None else self._stop
+        # The loop before this one, still finishing a read: one loop reads
+        # the desk at a time. It ends after that read, its event being set.
+        if previous is not None:
+            previous.join()
+        if stop.is_set():
+            return
         try:
             provider, closer = provider_factory()
         except Exception as exc:
-            self.error = str(exc)
-            self.running = False
-            self._broadcast({"type": "error", "error": self.error})
+            with self._fence:
+                if self._live(generation):
+                    self.error = str(exc)
+                    self.running = False
+                    self._findings_open = False
+                    self._broadcast({"type": "error", "error": self.error})
             return
+        with self._fence:
+            if self._live(generation):
+                self._desk_finding = getattr(provider, "desk_finding", None)
 
         # `watch()` yields findings, not the state they came
         # from, and the coverage caveat is a fact about the state. Rather
@@ -3184,37 +3331,45 @@ class WatchSession:
 
         def tracking_provider() -> ConsoleState:
             state = provider()
-            self._readings += 1
+            with self._fence:
+                if self._live(generation):
+                    self._readings += 1
             latest[:] = [state]
             return state
 
         presenter = _WatchPresenter(notes)
         try:
             for event in watch(tracking_provider, rules=rules, interval=interval,
-                               sleep=self._stop.wait, session_notes=self._session_notes):
+                               sleep=stop.wait, session_notes=self._session_notes):
+                if stop.is_set():
+                    break
                 payload = presenter.payload(
                     event, coverage_caveat(latest[0]) if latest else None,
                     latest[0] if latest else None)
-                self._with_sheet_read(payload)
-                self._broadcast(payload)
-                if self._findings is not None:
-                    self._findings.record(event, latest[0] if latest else None)
-                if self._stop.is_set():
-                    break
-            if self._findings is not None:
-                self._findings.close_footer("stopped")
+                with self._fence:
+                    if not self._live(generation):
+                        break
+                    self._with_sheet_read(payload)
+                    self._broadcast(payload)
+                    if findings is not None:
+                        findings.record(event, latest[0] if latest else None)
         except Exception as exc:
             # A console that answered the identity check but then drops
             # mid-session (network hiccup, powered off) surfaces here --
             # reported to the UI rather than dying silently in a thread
             # nothing is watching.
-            self.error = str(exc)
-            self._broadcast({"type": "error", "error": self.error})
+            with self._fence:
+                if self._live(generation):
+                    self.error = str(exc)
+                    self._findings_open = False
+                    self._broadcast({"type": "error", "error": self.error})
         finally:
             if closer is not None:
                 closer()
-            self.running = False
-            self.virtual_soundcheck = False
+            with self._fence:
+                if self._live(generation):
+                    self.running = False
+                    self.virtual_soundcheck = False
 
     def _with_sheet_read(self, payload: dict) -> None:
         """The first pass after a step 04 Save says when it read the sheet,
@@ -3243,6 +3398,8 @@ class WatchSession:
         """The notes about the watch itself that the switches call for,
         read every cycle."""
         notes = self._plan_changed() if self._plan_changed is not None else []
+        if getattr(self, "_desk_finding", None) is not None:
+            notes = notes + [self._desk_finding]
         return notes + ([virtual_soundcheck_note()] if self.virtual_soundcheck else [])
 
     def _broadcast(self, payload: dict) -> None:
@@ -3257,7 +3414,7 @@ class WatchSession:
             return
         for q in subscribers:
             try:
-                loop.call_soon_threadsafe(q.put_nowait, payload)
+                loop.call_soon_threadsafe(_offer, q, payload)
             except RuntimeError:
                 # The event loop this session started against is gone
                 # (app shutting down mid-broadcast) -- nothing left to
@@ -3384,6 +3541,12 @@ class BuildRun:
     """At most one `atoo build`, running in a worker thread, and what
     it has said so far (Build step 04).
 
+    `writes_desk` (False here) is set by a runner whose commands write to a
+    desk (`ApplyRun`): its thread is then not a daemon, so the interpreter
+    cannot kill it mid-write with no journal, and a Stop ends
+    the command the ordinary way, its journal filed, rather than as a build
+    stop.
+
     **It is the command, not a copy of it.** `_run` calls `cli.main` with
     the argv the page's Run button stands for -- `build --show DIR
     --conventions PATH --console-model M [--critic]` -- so what the browser
@@ -3416,6 +3579,8 @@ class BuildRun:
     the bundle is fingerprinted when the run starts and again when it
     ends, and the sentence names whatever differs.
     """
+
+    writes_desk = False
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
@@ -3583,8 +3748,22 @@ class BuildRun:
         # Outside the lock: hashing a bundle is file I/O, and status() must
         # never wait on it.
         self._fingerprint = _bundle_fingerprint(guard_dir)
-        threading.Thread(target=self._run, args=(argv, finish), daemon=True).start()
+        self._thread = threading.Thread(target=self._run, args=(argv, finish),
+                                        daemon=not self.writes_desk,
+                                        name=f"atoo-{argv[0] if argv else 'run'}")
+        self._thread.start()
         return True
+
+    def finish_before_exit(self, timeout: "float | None" = None) -> bool:
+        """At server shutdown: Stop the running command and wait
+        for its thread to end, so a write files its journal. True when nothing
+        is left running."""
+        thread = getattr(self, "_thread", None)
+        if thread is None or not thread.is_alive():
+            return True
+        self.stop()
+        thread.join(timeout)
+        return not thread.is_alive()
 
     def stop(self) -> bool:
         """Stop the running command. False when nothing is running (or the
@@ -3633,8 +3812,10 @@ class BuildRun:
                 sys.stderr = saved[1]
 
         signal = self._stop_signal
-        stopped = (signal is not None and signal.stopped and error is None
-                   and code not in (0, 2))
+        # A desk write that was stopped files its journal and exits 130 like
+        # any aborted run; `finish` reads that journal.
+        stopped = (not self.writes_desk and signal is not None and signal.stopped
+                   and error is None and code not in (0, 2))
         stop_report = None
         if stopped:
             from atoo.progress import stopped_message
@@ -3712,6 +3893,12 @@ class BuildRun:
         ).to_dict()
 
 
+
+#: A run's finding codes, by its kind, written out so each code can be found
+#: by searching for it.
+_RUN_ABORTED = {"apply": "apply.aborted", "patch": "patch.aborted", "undo": "undo.aborted"}
+_RUN_FAILED = {"apply": "apply.failed", "patch": "patch.failed", "undo": "undo.failed"}
+
 class ApplyRun(BuildRun):
     """At most one `atoo apply`, running in a worker thread -- the
     Apply screen's half.
@@ -3719,7 +3906,12 @@ class ApplyRun(BuildRun):
     **The same runner Build step 04 uses**, and deliberately so: one
     place that knows how to run an Atoo command in a thread, route
     only that thread's output into a log, and report it running / done /
-    failed with the elapsed time. Three things differ, and only three.
+    failed with the elapsed time. Four things differ, and only four.
+
+    * It **writes to a desk** (`writes_desk`): its thread is not
+      a daemon, `atoo ui` waits for it at exit (`finish_before_exit`), and a
+      Stop (`POST /api/apply/stop`) ends the write before its next setting
+      as an aborted run with its journal filed.
 
     * It carries **`result`** -- the journal view's payload
       (`_apply_payload`), set by the run's own `finish` callback once the
@@ -3739,6 +3931,8 @@ class ApplyRun(BuildRun):
     in the bundle. A second apply path in this file would be
     a second opinion about when it is safe to write to a desk.
     """
+
+    writes_desk = True
 
     def __init__(self) -> None:
         super().__init__()
@@ -3761,9 +3955,8 @@ class ApplyRun(BuildRun):
 
     def status(self) -> dict:
         base = super().status()
-        # Stop is Build's (`POST /api/build/stop`); nothing stops a write to
-        # a desk part way, so these runs do not carry its fields.
-        base.pop("stop_requested", None)
+        # A write's Stop (`POST /api/apply/stop`) ends it as an
+        # aborted run, its journal filed: `result` says so, not `stopped`.
         base.pop("stopped", None)
         # Copies, taken under the lock `publish` sets them
         # under. The response is serialized after this returns, on another
@@ -3804,6 +3997,38 @@ class ApplyRun(BuildRun):
     _PREVIEW_LABEL = {"apply": "Preview", "patch": "Patch preview",
                       "undo": "Undo preview"}
 
+    def _partial_finding(self) -> "dict | None":
+        """The ERROR for a write that stopped partway -- the desk stopped
+        answering, or the operator pressed Stop -- read from
+        the journal it filed (`result`): how many writes reached the desk,
+        the last one, and how to take them back. None for any other end."""
+        result = self.result or {}
+        if self.preview or not result.get("aborted"):
+            return None
+        landed = result.get("landed") or 0
+        why = ("You stopped it" if result.get("stopped") else
+               f"The console stopped answering ({result.get('abort_reason')})")
+        undo = ("Undo takes them back off the desk" if self.kind != "undo" else
+                "Undo again finishes the reversal")
+        again = ("; or run it again to finish it -- it skips every setting already at the "
+                 "plan's value" if self.kind == "apply" else "")
+        if not landed:
+            return Diagnostic(
+                severity=Severity.ERROR, code=_RUN_ABORTED[self.kind],
+                message=f"{why} before this {self.kind} wrote anything: nothing reached "
+                        "the desk.",
+                where="Apply", source=self.kind,
+                fix=f"run the {self.kind} again when you are ready.",
+            ).to_dict()
+        return Diagnostic(
+            severity=Severity.ERROR, code=_RUN_ABORTED[self.kind],
+            message=f"{why} part way through this {self.kind}: {landed} write(s) reached the "
+                    "desk before it stopped, and nothing after them was sent. The journal "
+                    "records each one.",
+            where="Apply", source=self.kind,
+            fix=f"{undo}{again}.",
+        ).to_dict()
+
     def _ran_as(self) -> str:
         """The line the command printed saying which copy of Atoo ran
         ("atoo 0.2.4 (installed copy at ...)"), or ''. A failure that is
@@ -3812,6 +4037,9 @@ class ApplyRun(BuildRun):
         return f" Ran as {said[-1]}." if said else ""
 
     def _failure_finding(self) -> dict:
+        partial = self._partial_finding()
+        if partial is not None:
+            return partial
         if self.preview:
             # A dry run that failed names the dry run, and says
             # that nothing was written.
@@ -3833,24 +4061,12 @@ class ApplyRun(BuildRun):
             message = self.error or (said[-1] if said else f"the {self.kind} stopped "
                                                            "without a word")
             return Diagnostic(
-                severity=Severity.ERROR, code=f"{self.kind}.failed",
+                severity=Severity.ERROR, code=_RUN_FAILED[self.kind],
                 message=f"The {self.kind} did not run (exit {self.exit_code}): {message}"
                         f"{self._ran_as()}",
                 where="Apply", source=self.kind,
                 fix=f"read the run log on the Apply screen -- it is `atoo "
                     f"{self.kind}`'s own output, word for word.",
-            ).to_dict()
-        aborted = _apply_abort_reason(self.log)
-        if aborted is not None:
-            return Diagnostic(
-                severity=Severity.ERROR, code="apply.aborted",
-                message=f"The console stopped answering part way through this apply "
-                        f"({aborted}). The addresses evaluated before that point are in "
-                        f"the journal; nothing after it was attempted.",
-                where="Apply", source="apply",
-                fix="check the network to the desk and run it again -- an apply skips any "
-                    "address already at the planned value, so a second run finishes what "
-                    "the first one started rather than rewriting it.",
             ).to_dict()
         said = [line.rstrip() for line in self.log if line.strip() and not line[:1].isspace()]
         message = self.error or (said[-1] if said else "the apply stopped without a word")
@@ -4046,6 +4262,13 @@ def create_app(
     # What the last clean patch preview reviewed (`_patch_key`) -- and so
     # the only change a write may be armed for.
     app.state.patch_reviewed = None
+    # The standing Patch preview's two plans -- the one the change is made
+    # from and the one it leaves -- for "Keep this in the show" from the
+    # preview (`promote.keeping`). Held here, never sent to the page.
+    app.state.patch_keep = None
+    # The standing Build Changes preview: `{id, plan_sha,
+    # preview}`, until it is kept, replaced or the plan changes.
+    app.state.build_changes = None
     # Patch: the change set the last clean patch preview
     # compiled -- what a confirmed write hands the command, so the write is
     # the change the page showed and not a second model call's.
@@ -4356,8 +4579,36 @@ def create_app(
         # checkout too, where `/` was a different page.
         return RedirectResponse("/", status_code=307)
 
+    def _from_lan(request: Request) -> bool:
+        """A request from another machine: what it reads is
+        read-only Watch, with nothing of the show's files or the laptop's
+        paths."""
+        return not fsbrowse.client_is_local(request.client.host if request.client else None)
+
+    def _watch_only_startup(full: dict) -> dict:
+        """The startup data a page on another machine gets: what Watch needs
+        (the console, the words for findings, the instance) and the show by
+        its name only. No plan, no build, no run, no file and no path."""
+        console = full.get("console") or {}
+        show = app.state.bundle
+        return {
+            "instance": full["instance"], "remote": True,
+            "console": {k: console.get(k) for k in ("address", "port", "timeout", "demo")
+                        if k in console},
+            # The show by its name, in `directory` too: the page compares it
+            # with `GET /api/status`'s `bundle`, which a page on another
+            # machine is also given by name.
+            "bundle": ({"name": show.directory.name, "directory": show.directory.name,
+                        "demo": bool(is_demo_show(show))} if show is not None else None),
+            "finding_codes": full["finding_codes"],
+            "severities": full["severities"],
+            "build_detail_codes": full["build_detail_codes"],
+            "detail_note_sources": full["detail_note_sources"],
+            "console_models": full["console_models"],
+        }
+
     @app.get("/")
-    def shell_page():
+    def shell_page(request: Request):
         # Mockup version H's shell: ONE page carrying
         # three modes -- Build, Apply, Watch -- that switch client-side
         # under shared chrome. It moved here from `/app`,
@@ -4373,12 +4624,15 @@ def create_app(
         # value that fills in after the box is on screen is one an
         # operator can start typing into and then watch get overwritten.
         html = (_STATIC_DIR / "shell.html").read_text(encoding="utf-8")
-        html = _embed_startup_json(
-            html, "initial-shell",
+        startup = (
             {
                 # Which server process drew this page -- compared against
                 # `GET /api/status`'s `instance` for as long as it is open.
                 "instance": app.state.instance_id,
+                # Opened from another machine: the page is
+                # read-only Watch there (`perimeter`), so it shows Watch
+                # alone and leaves out the controls the server would refuse.
+                "remote": _from_lan(request),
                 "install": app.state.install,
                 "bundle": _bundle_payload(app.state.bundle) if app.state.bundle else None,
                 "build": _build_payload(
@@ -4398,6 +4652,9 @@ def create_app(
                 # no table of its own to drift from it.
                 "finding_codes": {code: list(words) for code, words
                                   in finding_groups.CODE_SUMMARIES.items()},
+                # The severities, worst first: `diagnostics.SEVERITY_ORDER`,
+                # the one ladder, so no script keeps a copy.
+                "severities": severity_names(),
                 # The INFO codes, and the plan-note sources,
                 # that are build details -- how the reply was read, shown
                 # apart from the choices. `finding_groups` decides; the
@@ -4421,23 +4678,28 @@ def create_app(
                     {"id": model, "label": console_facts.CONSOLE_MODELS[model]["label"]}
                     for model in sorted(console_facts.CONSOLE_MODELS)
                 ],
-            },
-            "/static/shell.js",
-        )
+            })
+        # From another machine, Watch only: the plan, the build's files and
+        # every path stay on the laptop.
+        if startup["remote"]:
+            startup = _watch_only_startup(startup)
+        html = _embed_startup_json(html, "initial-shell", startup, "/static/shell.js")
         return HTMLResponse(html)
 
     app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
 
     @app.get("/api/status")
-    def api_status():
+    def api_status(request: Request):
         # The watch session's state, plus the two things every mode of the
         # page checks to know it is still talking to the server it was
         # drawn by: this process's `instance` id, and the bundle it has
         # open. shell.js polls this; a change in either puts up the
         # stale-page banner.
-        return {**session.status(),
-                "instance": app.state.instance_id,
-                "bundle": str(app.state.bundle.directory) if app.state.bundle else None}
+        show = app.state.bundle
+        # From another machine, the show by its name, not its folder's path.
+        where = (show.directory.name if _from_lan(request) else str(show.directory)) \
+            if show else None
+        return {**session.status(), "instance": app.state.instance_id, "bundle": where}
 
     @app.get("/api/plan")
     def api_plan():
@@ -4550,6 +4812,64 @@ def create_app(
         return _build_payload(
             app.state.bundle, app.state.conventions_path, app.state.build_overrides,
         )
+
+    @app.get("/build/input-list/print", include_in_schema=False)
+    def build_input_list_print():
+        # Step 02's Print button: the open bundle's input.csv,
+        # as saved, as a black-on-white page to print. Headed by the
+        # show bundle's name; a list that will not read says why.
+        from atoo import input_print
+
+        show = app.state.bundle
+        if show is None:
+            return HTMLResponse(input_print.render([], "", error="no show bundle is open"),
+                                status_code=404)
+        rows, error = [], ""
+        try:
+            rows = input_list_module.load_input_list(str(show.input_list), include_skipped=True)
+        except (input_list_module.InputListError, OSError) as exc:
+            error = str(exc)
+        return HTMLResponse(input_print.render(rows, show.directory.name, error=error))
+
+    @app.post("/api/build/plan/back-out")
+    def api_build_plan_back_out(request: Request, req: Optional[BackOutRequest] = None):
+        """Step 04's Back out: `plan_history.back_out` on the
+        open show, as `atoo back-out --show` does it. The page and a Watch
+        on this show read the restored plan, as after a Save.
+
+        A Setup write: this laptop's own browser only, from a
+        page showing this show, never while a build is about to replace
+        plan.json, and under the lock every Save takes."""
+        refusal = _setup_only(request)
+        if refusal is not None:
+            return refusal
+        show = app.state.bundle
+        if show is None:
+            return JSONResponse({"error": "no show bundle open"}, status_code=400)
+        if is_demo_show(show):
+            return JSONResponse({"error": "The Demo show is read-only, so it has nothing to "
+                                          "back out. Make your own copy (atoo init --demo)."},
+                                status_code=403)
+        refusal = (_stale_editor(req.expected_bundle if req else None, show,
+                                 "Nothing was backed out")
+                   or _build_in_flight(True))
+        if refusal is not None:
+            return refusal
+        with save_lock:
+            result = plan_history.back_out(show.directory)
+        if not result.restored:
+            return JSONResponse({"error": " ".join(result.lines)}, status_code=409)
+        plan, _error = _load_plan_from_path(str(show.plan))
+        if plan is not None:
+            app.state.plan, app.state.plan_path = plan, str(show.plan)
+            try:
+                session.follow_sheet_save(
+                    show.plan, _with_plan_rules, sheet=bundle.PLAN,
+                    saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+            except Exception:  # noqa: BLE001 -- a watch that cannot rebind restarts it
+                pass
+        return {"restored": True, "lines": result.lines, "message": result.message(),
+                "sheets_differ": result.sheets_differ}
 
     @app.get("/api/build/validate-patch")
     def api_build_validate_patch(value: str = "", model: Optional[str] = None):
@@ -4827,6 +5147,102 @@ def create_app(
                        "editor is there to copy from.",
         }
 
+    @app.post("/api/build/input-list/new")
+    def api_build_input_list_new(request: Request, req: Optional[NewInputListRequest] = None):
+        refusal = _setup_only(request) or _refuse_demo("New file")
+        if refusal is not None:
+            return refusal
+        # Step 02's New file: an input.csv with its header and no rows, in the
+        # open bundle, never over one that is there -- so a new show can start
+        # its list by typing it (the page's "+ Add row", then Save) rather than
+        # only by copying one in. It writes into the bundle, so it names the
+        # bundle the page showed (FR-6.11), as step 03's does.
+        show = app.state.bundle
+        if show is None:
+            return JSONResponse(
+                {"error": f"no show bundle open -- {bundle.INPUT_LIST} lives in one. Open "
+                          "a bundle (or New show…) first."},
+                status_code=400,
+            )
+        stale = _stale_bundle(req.expected_bundle if req else None, show, True)
+        if stale is not None:
+            return stale
+        target = show.path(bundle.INPUT_LIST)
+        if target.exists():
+            return JSONResponse(
+                {"error": f"{show.directory.name or show.directory} already has an "
+                          f"{bundle.INPUT_LIST} -- nothing was written"},
+                status_code=409,
+            )
+        # The columns a capture writes: every one of the input list's columns
+        # but `order`, which only a row that leaves itself out of a build needs
+        # (a Save adds it then).
+        header = ",".join(c for c in input_list_module.ALL_COLUMNS
+                            if c != input_list_module.ORDER_COLUMN)
+        refusal = _write_new(target, header + "\n")
+        if refusal is not None:
+            return refusal
+        app.state.build_overrides["input_list"] = None
+        display = _display_path(target, show)
+        return {
+            **_build_payload(show, app.state.conventions_path, app.state.build_overrides),
+            "created": {"slot": "input_list", "path": str(target), "display_path": display},
+            "message": f"Created {display} with its columns and no rows. + Add row to type "
+                       "each input, then Save.",
+        }
+
+    def _new_sheet(req: "Optional[NewInputListRequest]", *, filename: str,
+                   columns, slot: str, payload) -> "JSONResponse | dict":
+        """Step 04's New file for a sheet a show with no plan cannot reach
+        another way: `busses.csv` or `outputs.csv` with its columns and no rows,
+        in the open bundle, never over one that is there. The same refusals as
+        step 02's (`/api/build/input-list/new`); the callers hold the client
+        and demo guards, so each route carries its own check."""
+        from atoo import sheet_csv
+
+        show = app.state.bundle
+        if show is None:
+            return JSONResponse(
+                {"error": f"no show bundle open -- {filename} lives in one. Open a bundle "
+                          "(or New show…) first."}, status_code=400)
+        stale = _stale_bundle(req.expected_bundle if req else None, show, True)
+        if stale is not None:
+            return stale
+        target = show.directory / filename
+        if target.exists():
+            return JSONResponse(
+                {"error": f"{show.directory.name or show.directory} already has a {filename} "
+                          "-- nothing was written"}, status_code=409)
+        refusal = _write_new(target, sheet_csv.write(columns, []))
+        if refusal is not None:
+            return refusal
+        display = _display_path(target, show)
+        return {**_build_payload(show, app.state.conventions_path, app.state.build_overrides),
+                **payload(show),
+                "created": {"slot": slot, "path": str(target), "display_path": display},
+                "message": f"Created {display} with its columns and no rows. + Add row to type "
+                           "each one, then Save."}
+
+    @app.post("/api/build/bus-sheet/new")
+    def api_build_bus_sheet_new(request: Request, req: Optional[NewInputListRequest] = None):
+        refusal = _setup_only(request) or _refuse_demo("New file")
+        if refusal is not None:
+            return refusal
+        return _new_sheet(req, filename=bundle.BUSSES,
+                          columns=sheets_module.BUS_COLUMNS, slot="bus_sheet",
+                          payload=_bus_sheet_payload)
+
+    @app.post("/api/build/outputs-sheet/new")
+    def api_build_outputs_sheet_new(request: Request, req: Optional[NewInputListRequest] = None):
+        from atoo import outputs_sheet
+
+        refusal = _setup_only(request) or _refuse_demo("New file")
+        if refusal is not None:
+            return refusal
+        return _new_sheet(req, filename=bundle.OUTPUTS,
+                          columns=outputs_sheet.COLUMNS, slot="outputs_sheet",
+                          payload=_outputs_sheet_payload)
+
     # ---- The file browser, and copying a file into the bundle ----------
     # a real modal file browser
     # for selecting existing files, or creating a new show directory or a
@@ -4893,6 +5309,13 @@ def create_app(
                 "display_path": _display_path(target, show),
                 "present": target.is_file()}
 
+    def _lan_watch_file(entry: "dict | None", lan: bool) -> "dict | None":
+        """The bundle's watch.json as a page on another machine sees it: its
+        name under the show and whether it exists, no path."""
+        if not lan or entry is None:
+            return entry
+        return {"display_path": entry.get("display_path"), "present": entry.get("present")}
+
     def _watch_payload() -> dict:
         """`GET /api/watch-conditions`'s answer, which every endpoint that
         changes Watch's file answers with too: the file in use, its
@@ -4908,6 +5331,10 @@ def create_app(
                                  if conditions is not None else None),
                 "bundle_file": _watch_bundle_file()}
 
+    #: What a LAN client is refused, in `_local_only`'s words: Watch's own
+    #: controls are this laptop's too (read-only Watch for the LAN).
+    WATCH_CONTROLS = "Watch's controls, the console address and ping"
+
     def _setup_only(request: Request) -> "JSONResponse | None":
         """Every write the Setup side makes -- to the console (apply, patch,
         undo) or to the show's files (build, the editors) -- answers
@@ -4916,7 +5343,9 @@ def create_app(
         machine there watches, it does not change the desk. Arming is a
         request field, so without this any machine that could reach the
         page could write. Watch's own controls (the console address, ping,
-        start/stop) are not Setup writes and still answer the LAN."""
+        start/stop) answer this laptop only too: a phone on the
+        LAN reads Watch, it does not drive it. `perimeter` refuses all of it
+        to a LAN client before any handler runs; this is the second wall."""
         return _local_only(request, "writing to the console or the show's files")
 
     @app.middleware("http")
@@ -5104,7 +5533,7 @@ def create_app(
                 # lives as long as the page does -- the bundle has no
                 # manifest to record it in.
                 result["finding"] = Diagnostic(
-                    severity=Severity.INFO, code="bundle.copied-in",
+                    severity=Severity.NOTE, code="bundle.copied-in",
                     message=message, where=target_display, source="ui",
                     line=str(source),
                 ).to_dict()
@@ -5282,9 +5711,10 @@ def create_app(
 
     def _write_text(path: Path, text: str) -> "JSONResponse | None":
         try:
-            # Bytes, not text mode: text mode would translate "\n" to the
-            # platform's line ending and undo the splice's care.
-            path.write_bytes(text.encode("utf-8"))
+            # Bytes, not text mode (atomic_write writes UTF-8 bytes): text
+            # mode would translate "\n" to the platform's line ending and
+            # undo the splice's care.
+            bundle.atomic_write(path, text)
         except OSError as exc:
             return JSONResponse({"error": f"couldn't write {path}: {exc.strerror}"},
                                 status_code=400)
@@ -5389,63 +5819,21 @@ def create_app(
             refusal = _changed_on_disk("input_list", source, req)
             if refusal is not None:
                 return refusal
-            path = Path(source["path"])
-            original = _raw_text(path)
-            if original is None:
-                return JSONResponse({"error": f"couldn't read {path} as UTF-8 text"},
-                                    status_code=400)
             try:
-                text, summary = source_edit.splice_input_list(original, req.rows)
-            except source_edit.EditError as exc:
-                return JSONResponse({"error": f"{exc}. Nothing was saved.", "stale": "file",
-                                     "slot": "input_list"}, status_code=409)
-            label = source.get("display_path") or str(path)
-            if text == original:
-                return _payload_after_save(
-                    {"slot": "input_list", "path": str(path), "changed": False,
-                     **_rows_summary(summary)},
-                    f"Nothing to save -- {label} already says that. The file was not touched.")
-            # The edit is laid onto the plan too, with no model,
-            # and a cell that cannot work on the desk is refused before
-            # anything is written.
-            update = _sheets_update(show, input_change=(
-                original, text, [row.get("line") for row in req.rows]))
-            if update is not None and update["result"].refusals:
-                return _refusal_response(update, label)
-            sha_before = conventions_ref.file_sha256(path)
-            refusal = _write_text(path, text)
-            if refusal is not None:
-                return refusal
-            plan_said = []
-            if update is not None:
-                bus_path = show.directory / bundle.BUSSES
-                bus_sha = conventions_ref.file_sha256(bus_path)
-                if _rename_sources_in_sheet(show, update["result"].sources_spelling()):
-                    plan_said.append(f"Renamed inputs are written by their new names in "
-                                     f"{bundle.BUSSES}'s sources.")
-                    meta = update["result"].plan.setdefault("meta", {})
-                    recorded = meta.get("bus_sheet")
-                    if isinstance(recorded, dict) and recorded.get("sha256") == bus_sha:
-                        meta["bus_sheet"] = plan_freshness.input_list_record(bus_path,
-                                                                             show.directory)
-                plan_said += _write_plan_update(
-                    show, update, sheet_path=path,
-                    before_sha=sha_before, slot="input_list")
-        parts = []
-        if summary["changed"]:
-            parts.append(f"{len(summary['changed'])} row(s) changed")
-        if summary["added"]:
-            parts.append(f"{summary['added']} added")
-        if summary["removed"]:
-            parts.append(f"{summary['removed']} removed")
-        if summary["columns_added"]:
-            parts.append("column(s) added: " + ", ".join(summary["columns_added"]))
+                saved = save_module.save_input_list(
+                    show, _bundle_plan(show), req.rows, record_count=req.record_count,
+                    on_written=_follow_saved_plan(show))
+            except save_module.SaveError as exc:
+                return _save_error(exc)
+        if saved.refused:
+            return _refusal_response(saved)
         payload = _payload_after_save(
-            {"slot": "input_list", "path": str(path), "changed": True, **_rows_summary(summary)},
-            f"Saved {label}: " + (", ".join(parts) or "rows reordered") + "."
-            + "".join(" " + line for line in plan_said))
-        payload["notes"] = update["result"].notes if update is not None else []
-        payload["plan_updated"] = bool(plan_said)
+            {"slot": "input_list", "path": str(saved.path), "changed": saved.wrote,
+             **_rows_summary(saved.summary)}, saved.message)
+        if not saved.wrote:
+            return payload
+        payload["notes"] = saved.notes
+        payload["plan_updated"] = saved.plan_written
         # Written as asked, and read back by the engine's own loader: a row
         # it refuses is an ERROR in the dock (`input-list.invalid`, naming
         # the row), not a refusal to save. Say so with the save, too.
@@ -5488,7 +5876,7 @@ def create_app(
         sheet = _bus_sheet_source(show)
         recorded = ((plan or {}).get("meta") or {}).get("bus_sheet")
         recorded = recorded.get("sha256") if isinstance(recorded, dict) else None
-        return {"bus_sheet": sheet,
+        return {"bus_sheet": sheet, "columns": list(sheets_module.BUS_COLUMNS),
                 # The sheet has cells this plan has not taken in: a rebuild,
                 # or an edit in another program. Save lays it on.
                 "plan_behind": bool(plan is not None and sheet["present"]
@@ -5498,169 +5886,37 @@ def create_app(
                           "output": list(plan_schema_module.OUTPUT_ROLES)},
                 "plan": plan is not None}
 
+    # The Save itself is `atoo/save.py`: what is here is what a
+    # web request adds -- the plan the page holds, the running Watch told of
+    # a saved plan, and the page's answer.
+
     def _sheets_update(show, *, input_change=None, bus_change=None) -> "dict | None":
-        """The plan with a sheet's edit laid on, not yet written: `input_change`
-        is `(text before, text after, lines)`, `bus_change` `(rows before, rows
-        after)`. None when the bundle has no plan to update."""
-        from atoo import verify_plan
+        return save_module.sheets_update(show, _bundle_plan(show), input_change=input_change,
+                                         bus_change=bus_change)
 
-        plan = _bundle_plan(show)
-        if plan is None:
-            return None
-        result = sheets_module.Result(plan=copy.deepcopy(plan))
-        input_text = _raw_text(show.path(bundle.INPUT_LIST)) or ""
-        cells: dict = {}
-        if input_change is not None:
-            before, after, lines = input_change
-            sheets_module.overlay_inputs(plan, before, after, lines, result=result)
-            input_text = after
-            cells = sheets_module.input_cells(before, after, lines, result.plan)
-        if bus_change is not None:
-            before_rows, after_rows = bus_change
-            sheets_module.overlay_busses(
-                result.plan, after_rows, before=before_rows, result=result,
-                categories=sheets_module.categories_by_channel(result.plan, input_text))
-            cells = sheets_module.bus_cells(before_rows, after_rows, result.plan)
-        if not result.refusals:
-            sheets_module.refuse_new_errors(
-                plan, result, console_model=verify_plan.resolve_console_model(plan))
-        return {"before": plan, "result": result, "cells": cells}
+    def _follow_saved_plan(show):
+        """What happens when a Save writes plan.json: the page holds the new
+        plan, and a running Watch on this show reads it on its next pass,
+        without a restart (spec section 4)."""
+        def written(plan: dict, sheet: str, saved_at: str) -> None:
+            if app.state.bundle is not None and app.state.bundle.directory == show.directory:
+                app.state.plan, app.state.plan_path = plan, str(show.plan)
+            session.follow_sheet_save(show.plan, _with_plan_rules, sheet=sheet,
+                                      saved_at=saved_at)
+        return written
 
-    def _refusal_response(update: dict, what: str) -> JSONResponse:
-        refusals = [r.as_dict() for r in update["result"].refusals]
-        return JSONResponse({
-            "error": f"Nothing was saved: {len(refusals)} cell(s) of {what} cannot work on the "
-                     "desk -- " + "; ".join(r["text"] for r in refusals[:4])
-                     + ("; ..." if len(refusals) > 4 else ""),
-            "refusals": refusals}, status_code=400)
+    def _refusal_response(saved: "save_module.SaveResult") -> JSONResponse:
+        return JSONResponse({"error": saved.refusal_text(),
+                             "refusals": [r.as_dict() for r in saved.refusals]},
+                            status_code=400)
 
-    def _outputs_follow(show, update: dict) -> list[str]:
-        """A bus-sheet Save that moved a bus's, Main's or Matrix's
-        outputs brings `outputs.csv` along (`outputs_sheet.follow_plan`), so
-        the two files agree and the next build does not lay the old row back
-        on, which would make the move a copy. A captured show's sheet is the
-        whole list, so a newly patched socket gains its row. The sheet's
-        fingerprint in the plan moves with it when the plan was current with
-        it. Before the plan is written: it carries that fingerprint."""
-        from atoo import outputs_sheet, plan_freshness
-
-        path = show.directory / bundle.OUTPUTS
-        if not path.is_file():
-            return []
-        original = _raw_text(path)
-        after = update["result"].plan
-        captured = (after.get("meta") or {}).get("made_from") in ("desk", "snap")
-        text, said = outputs_sheet.follow_plan(original, update["before"], after,
-                                               complete=captured)
-        if not said or text is None or text == original:
-            return []
-        old_sha = conventions_ref.file_sha256(path)
-        if _write_text(path, text) is not None:
-            return [f"{bundle.OUTPUTS} could not be brought up to date; edit its rows for "
-                    f"{', '.join(said[:4])} to match."]
-        meta = after.setdefault("meta", {})
-        recorded = meta.get("outputs_sheet")
-        if isinstance(recorded, dict) and recorded.get("sha256") == old_sha:
-            meta["outputs_sheet"] = plan_freshness.input_list_record(path, show.directory)
-        return [f"{bundle.OUTPUTS} follows: {'; '.join(said[:6])}"
-                + (f"; and {len(said) - 6} more" if len(said) > 6 else "") + "."]
-
-    def _write_plan_update(show, update: dict, *, sheet_path: Path, before_sha,
-                           slot: str) -> list[str]:
-        """Write the updated plan.json, with the sheet's new fingerprint when
-        the plan was current with the sheet before this Save, and the Save's
-        INFO lines among its notes. Returns what to say about it."""
-        result = update["result"]
-        plan = result.plan
-        meta = plan.setdefault("meta", {})
-        key = slot if slot in ("input_list", "user_sheet", "outputs_sheet") else "bus_sheet"
-        recorded = meta.get(key) if isinstance(meta.get(key), dict) else None
-        # The bus sheet and the user sheet are laid on whole (every filled
-        # cell), so after a Save the plan says what the sheet says, whatever
-        # it said before. The input list is laid on by the rows that changed,
-        # so its record moves only when the plan agreed with it before.
-        was_current = key in ("bus_sheet", "user_sheet", "outputs_sheet")
-        if recorded and recorded.get("sha256") == before_sha:
-            was_current = True
-        # A captured plan was made from no conventions, so no rebuild reads
-        # a category, a note or a preset into it: those never make it stale.
-        captured = meta.get("made_from") in ("desk", "snap")
-        if captured:
-            result.uncarried = []
-        if was_current and not result.unplaced and not result.uncarried:
-            meta[key] = plan_freshness.input_list_record(sheet_path, show.directory)
-        notes = plan.setdefault("notes", [])
-        texts = {n.get("text") for n in notes if isinstance(n, dict)}
-        for text in result.notes:
-            if text not in texts:
-                notes.append({"text": text, "source": "sheets"})
-        if plan == update["before"]:
-            return said_without_change(result)
-        # What the edit leaves for Apply, kept until the desk has it: Watch's
-        # CV023 ("Sheet differs from desk") reads it.
-        try:
-            pending = sheets_module.pending_writes(
-                update["before"], plan, update.get("cells") or {},
-                (update["before"].get("meta") or {}).get("sheet_pending"))
-        except Exception:  # noqa: BLE001 -- a plan Apply cannot target says nothing
-            pending = (update["before"].get("meta") or {}).get("sheet_pending") or []
-        if pending:
-            meta["sheet_pending"] = pending
-        meta["sheets_saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        show.plan.write_text(json.dumps(plan, indent=2, ensure_ascii=False) + "\n",
-                             encoding="utf-8")
-        if app.state.bundle is not None and app.state.bundle.directory == show.directory:
-            app.state.plan, app.state.plan_path = plan, str(show.plan)
-        # A running Watch on this show reads the saved plan on its next pass,
-        # without a restart (spec section 4).
-        session.follow_sheet_save(
-            show.plan, _with_plan_rules,
-            sheet={"bus_sheet": bundle.BUSSES, "user_sheet": bundle.USER,
-                   "outputs_sheet": bundle.OUTPUTS}.get(
-                slot, bundle.INPUT_LIST),
-            saved_at=meta["sheets_saved_at"])
-        said = []
-        if result.changes:
-            said.append(f"The plan is updated: {'; '.join(result.changes[:6])}"
-                        + (f"; and {len(result.changes) - 6} more" if len(result.changes) > 6
-                           else "") + ".")
-        if result.uncarried:
-            said.append("The plan has no field for " + ", ".join(result.uncarried[:4])
-                        + (" and more" if len(result.uncarried) > 4 else "")
-                        + ", so it reads Stale until it is rebuilt.")
-        if result.unplaced:
-            said.append(f"{', '.join(repr(n) for n in result.unplaced)} "
-                        f"{'has' if len(result.unplaced) == 1 else 'have'} no channel cell, so "
-                        "the plan has no channel for it yet: fill its channel cell, or rebuild.")
-        return said
-
-    def said_without_change(result) -> list[str]:
-        if result.uncarried:
-            return ["The plan has no field for " + ", ".join(result.uncarried[:4])
-                    + (" and more" if len(result.uncarried) > 4 else "")
-                    + ", so it reads Stale until it is rebuilt."]
-        return []
-
-    def _rename_sources_in_sheet(show, spelling: dict, dropped: "set | None" = None) -> bool:
-        """The bus sheet's `sources` cells, with renamed channels and buses
-        written by their new names, and the objects a row took OFF no longer
-        named. True when busses.csv changed."""
-        path = show.directory / bundle.BUSSES
-        text = _raw_text(path) if path.is_file() else None
-        if not text or not (spelling or dropped):
-            return False
-        _header, records, _end = source_edit.read_records(text)
-        rows = []
-        for i, record in enumerate(records):
-            cell = record.values.get("sources") or ""
-            new = sheets_module.drop_from_sources(
-                sheets_module.rename_in_sources(cell, spelling), dropped or set())
-            rows.append({"line": i, "values": {"sources": new} if new != cell else {}})
-        new_text, _summary = source_edit.splice_bus_sheet(text, rows)
-        if new_text == text:
-            return False
-        path.write_text(new_text, encoding="utf-8")
-        return True
+    def _save_error(exc: "save_module.SaveError") -> JSONResponse:
+        body: dict = {"error": str(exc)}
+        if exc.stale:
+            body["stale"] = "file"
+        if exc.conflict:
+            body["slot"] = exc.slot
+        return JSONResponse(body, status_code=409 if exc.conflict else 400)
 
     # ---- New show > From a desk -------------------------------
     #
@@ -5726,6 +5982,17 @@ def create_app(
                 return JSONResponse({"error": "no console is set -- choose one with Change... "
                                               "in the bar, or capture a .snap file"},
                                     status_code=400)
+            # One conversation with the desk at a time: not
+            # while an apply, patch or undo is running, and none starts
+            # until this read is done -- the lock every write starts under.
+            if not app.state.console_lock.acquire(blocking=False):
+                return JSONResponse({"error": "the desk is busy -- a write is starting. "
+                                              "Capture it when that is done."}, status_code=409)
+            if apply_run.running:
+                app.state.console_lock.release()
+                return JSONResponse({"error": "a write to the desk is running -- capture it "
+                                              "when that is done, so the capture is the desk as "
+                                              "it was left"}, status_code=409)
             console = WingConsole(address, port=defaults.get("port") or 2223,
                                   timeout=defaults.get("timeout") or 1.0)
             try:
@@ -5741,6 +6008,7 @@ def create_app(
                 read = capture_module.from_console(console, model, captured=captured)
             finally:
                 console.close()
+                app.state.console_lock.release()
             source = f"the desk at {address}"
         else:
             return JSONResponse({"error": f"capture reads a .snap or the console, not "
@@ -5755,7 +6023,8 @@ def create_app(
             capture_module.write_bundle(read.capture, target, evidence_name=read.evidence_name,
                                         evidence=read.evidence)
         except OSError as exc:
-            return JSONResponse({"error": f"couldn't write {target}: {exc.strerror}"},
+            return JSONResponse({"error": f"couldn't write {target}: {exc.strerror} -- nothing "
+                                          "was left there; the capture is all or nothing"},
                                 status_code=400)
         return {"directory": str(target), "source": source,
                 "renamed": target != wanted,
@@ -5767,7 +6036,8 @@ def create_app(
     def api_build_bus_sheet():
         show = app.state.bundle
         if show is None:
-            return {"bus_sheet": None, "derived": [], "roles": {
+            return {"bus_sheet": None, "columns": list(sheets_module.BUS_COLUMNS),
+                    "derived": [], "roles": {
                 "bus": list(plan_schema_module.BUS_ROLES),
                 "output": list(plan_schema_module.OUTPUT_ROLES)}, "plan": False}
         return _bus_sheet_payload(show)
@@ -5797,64 +6067,7 @@ def create_app(
                 "plan": plan is not None}
 
     def _outputs_sheet_update(show, rows: list[dict]) -> "dict | None":
-        from atoo import outputs_sheet, verify_plan
-
-        plan = _bundle_plan(show)
-        if plan is None:
-            return None
-        result = outputs_sheet.overlay(plan, rows, complete=True,
-                                       console_model=verify_plan.resolve_console_model(plan))
-        return {"before": plan, "result": result, "cells": {}}
-
-    def _busses_follow(show, update: dict) -> list[str]:
-        """An Outputs Save that moved a bus's, Main's or Matrix's sockets brings
-        `busses.csv`'s Outputs cell for it along, so the two files agree: the
-        cell follows outputs.csv. A blank cell stays blank (it
-        means "the plan's"); the plan's bus-sheet fingerprint moves with the
-        file when the plan was current with it."""
-        from atoo import outputs_sheet, plan_freshness
-
-        path = show.directory / bundle.BUSSES
-        if not path.is_file():
-            return []
-        after = update["result"].plan
-        moved = {f"{ {'BUS': 'Bus', 'MAIN': 'Main', 'MTX': 'Matrix'}[src[0]] } {(src[1] + 1) // 2}"
-                 for socket in outputs_sheet.changed_sockets(update["before"], after)
-                 for src in (outputs_sheet.output_sources(update["before"]).get(socket),
-                             outputs_sheet.output_sources(after).get(socket))
-                 if src is not None and src[0] in ("BUS", "MAIN", "MTX")}
-        if not moved:
-            return []
-        now = {d["bus"]: d.get("outputs") or "" for d in sheets_module.bus_rows_from_plan(after)}
-        original = _raw_text(path)
-        sheet = _bus_sheet_source(show)
-        rows, said = [], []
-        for record in sheet["records"]:
-            values = dict(record["values"])
-            parsed = sheets_module.parse_label(values.get("bus"))
-            label = (sheets_module.label_of(*parsed) if parsed and parsed[1] is not None
-                     else None)
-            if (label in moved and (values.get("outputs") or "").strip()
-                    and values["outputs"].strip() != now.get(label, "")):
-                values["outputs"] = now.get(label, "")
-                said.append(f"{label} {values['outputs'] or 'none'}")
-            rows.append({"line": record["line"], "values": values})
-        if not said:
-            return []
-        old_sha = conventions_ref.file_sha256(path)
-        try:
-            text, _summary = source_edit.splice_bus_sheet(original, rows)
-        except source_edit.EditError:
-            return []
-        if _write_text(path, text) is not None:
-            return [f"{bundle.BUSSES} could not be brought up to date; its Outputs cells for "
-                    f"{', '.join(said[:4])} still say the old sockets."]
-        meta = after.setdefault("meta", {})
-        recorded = meta.get("bus_sheet")
-        if isinstance(recorded, dict) and recorded.get("sha256") == old_sha:
-            meta["bus_sheet"] = plan_freshness.input_list_record(path, show.directory)
-        return [f"{bundle.BUSSES}'s Outputs column follows: {'; '.join(said[:6])}"
-                + (f"; and {len(said) - 6} more" if len(said) > 6 else "") + "."]
+        return save_module.outputs_sheet_update(_bundle_plan(show), rows)
 
     def _user_sheet_payload(show) -> dict:
         """`user.csv` as step 04's table reads it: its rows, what reads each
@@ -5880,14 +6093,7 @@ def create_app(
                 "plan": plan is not None}
 
     def _user_sheet_update(show, rows: list[dict]) -> "dict | None":
-        from atoo import user_sheet, verify_plan
-
-        plan = _bundle_plan(show)
-        if plan is None:
-            return None
-        result = user_sheet.overlay(plan, rows, complete=True,
-                                    console_model=verify_plan.resolve_console_model(plan))
-        return {"before": plan, "result": result, "cells": {}}
+        return save_module.user_sheet_update(_bundle_plan(show), rows)
 
     @app.get("/api/build/outputs-sheet")
     def api_build_outputs_sheet():
@@ -5913,8 +6119,6 @@ def create_app(
 
     @app.post("/api/build/outputs-sheet/save")
     def api_build_outputs_sheet_save(req: OutputsSheetSaveRequest, request: Request):
-        from atoo import outputs_sheet
-
         refusal = _setup_only(request) or _refuse_demo("Save")
         if refusal is not None:
             return refusal
@@ -5927,44 +6131,22 @@ def create_app(
                                 status_code=400)
         with save_lock:
             path = show.directory / bundle.OUTPUTS
-            original = _raw_text(path) if path.is_file() else None
-            sha_now = conventions_ref.file_sha256(path) if original is not None else None
+            sha_now = conventions_ref.file_sha256(path) if path.is_file() else None
             if (req.expected_sha256 or None) != sha_now:
                 return JSONResponse(
                     {"error": f"{bundle.OUTPUTS} changed on disk after this page read it -- "
                               "edited in another program, or saved from another tab. Nothing "
                               "was saved. Reload to read it as it is now.",
                      "stale": "file", "slot": "outputs_sheet"}, status_code=409)
-            rows = [{c: str(r.get(c) or "").strip() for c in outputs_sheet.COLUMNS}
-                    for r in req.rows]
-            rows = [r for r in rows if r["output"] or r["source"]]
-            update = _outputs_sheet_update(show, rows)
-            if update is not None and update["result"].refusals:
-                return _refusal_response(update, bundle.OUTPUTS)
-            # The file says what the plan now patches, socket by socket, in the
-            # desk's words (`usb 5` is written `USB 5`), with each row's notes;
-            # a socket a row took OFF keeps its OFF row.
-            text = outputs_sheet.csv_text(_outputs_rows_written(
-                rows, update["result"].plan if update is not None else None))
-            label = _display_path(path, show)
-            wrote = text != original
-            if wrote:
-                refusal = _write_text(path, text)
-                if refusal is not None:
-                    return refusal
-            said = []
-            if update is not None:
-                said += _busses_follow(show, update)
-                said = _write_plan_update(show, update, sheet_path=path, before_sha=sha_now,
-                                          slot="outputs_sheet") + said
-            else:
-                said.append("There is no plan.json to update yet: the next build makes one.")
-        if not wrote and not said:
-            message = f"Nothing to save -- {label} already says that, and the plan agrees."
-        else:
-            message = (f"Saved {label}. " if wrote else "") + " ".join(said)
-        payload = _payload_after_save({"slot": "outputs_sheet", "path": str(path),
-                                       "changed": wrote}, message.strip())
+            try:
+                saved = save_module.save_outputs_sheet(show, _bundle_plan(show), req.rows,
+                                                       on_written=_follow_saved_plan(show))
+            except save_module.SaveError as exc:
+                return _save_error(exc)
+        if saved.refused:
+            return _refusal_response(saved)
+        payload = _payload_after_save({"slot": "outputs_sheet", "path": str(saved.path),
+                                       "changed": saved.wrote}, saved.message)
         payload.update(_outputs_sheet_payload(show))
         return payload
 
@@ -5990,8 +6172,6 @@ def create_app(
 
     @app.post("/api/build/user-sheet/save")
     def api_build_user_sheet_save(req: UserSheetSaveRequest, request: Request):
-        from atoo import user_sheet
-
         refusal = _setup_only(request) or _refuse_demo("Save")
         if refusal is not None:
             return refusal
@@ -6004,40 +6184,22 @@ def create_app(
                                 status_code=400)
         with save_lock:
             path = show.directory / bundle.USER
-            original = _raw_text(path) if path.is_file() else None
-            sha_now = conventions_ref.file_sha256(path) if original is not None else None
+            sha_now = conventions_ref.file_sha256(path) if path.is_file() else None
             if (req.expected_sha256 or None) != sha_now:
                 return JSONResponse(
                     {"error": f"{bundle.USER} changed on disk after this page read it -- "
                               "edited in another program, or saved from another tab. Nothing "
                               "was saved. Reload to read it as it is now.",
                      "stale": "file", "slot": "user_sheet"}, status_code=409)
-            rows = [{c: str(r.get(c) or "").strip() for c in user_sheet.COLUMNS} for r in req.rows]
-            rows = [r for r in rows if any(r.values())]
-            update = _user_sheet_update(show, rows)
-            if update is not None and update["result"].refusals:
-                return _refusal_response(update, bundle.USER)
-            # The file says what the plan now holds, slot by slot, in the
-            # desk's words, so a Save also tidies what was typed ("ch 19"); a
-            # slot a row took OFF keeps its OFF row, so a rebuild leaves it out.
-            text = user_sheet.csv_text(user_sheet.rows_written(rows, update["result"].plan)
-                                       if update is not None else rows)
-            label = _display_path(path, show)
-            wrote = text != original
-            if wrote:
-                refusal = _write_text(path, text)
-                if refusal is not None:
-                    return refusal
-            said = (_write_plan_update(show, update, sheet_path=path, before_sha=sha_now,
-                                       slot="user_sheet")
-                    if update is not None else
-                    ["There is no plan.json to update yet: the next build makes one."])
-        if not wrote and not said:
-            message = f"Nothing to save -- {label} already says that, and the plan agrees."
-        else:
-            message = (f"Saved {label}. " if wrote else "") + " ".join(said)
-        payload = _payload_after_save({"slot": "user_sheet", "path": str(path), "changed": wrote},
-                                      message.strip())
+            try:
+                saved = save_module.save_user_sheet(show, _bundle_plan(show), req.rows,
+                                                    on_written=_follow_saved_plan(show))
+            except save_module.SaveError as exc:
+                return _save_error(exc)
+        if saved.refused:
+            return _refusal_response(saved)
+        payload = _payload_after_save({"slot": "user_sheet", "path": str(saved.path),
+                                       "changed": saved.wrote}, saved.message)
         payload.update(_user_sheet_payload(show))
         return payload
 
@@ -6056,13 +6218,15 @@ def create_app(
             if req.sheet == "input_list":
                 path = show.path(bundle.INPUT_LIST)
                 original = _raw_text(path) or ""
-                text, _summary = source_edit.splice_input_list(original, req.rows)
+                text, _summary = source_edit.splice_input_list(
+                    original, req.rows, record_count=req.record_count)
                 update = _sheets_update(show, input_change=(
                     original, text, [r.get("line") for r in req.rows]))
             elif req.sheet == "bus_sheet":
                 path = show.directory / bundle.BUSSES
                 original = _raw_text(path) if path.is_file() else None
-                text, _summary = source_edit.splice_bus_sheet(original, req.rows)
+                text, _summary = source_edit.splice_bus_sheet(
+                    original, req.rows, record_count=req.record_count)
                 update = _sheets_update(show, bus_change=(
                     [r.values for r in source_edit.read_records(original or "")[1]],
                     [r.values for r in source_edit.read_records(text)[1]]))
@@ -6090,8 +6254,7 @@ def create_app(
                                 status_code=400)
         with save_lock:
             path = show.directory / bundle.BUSSES
-            original = _raw_text(path) if path.is_file() else None
-            sha_now = conventions_ref.file_sha256(path) if original is not None else None
+            sha_now = conventions_ref.file_sha256(path) if path.is_file() else None
             if (req.expected_sha256 or None) != sha_now:
                 return JSONResponse(
                     {"error": f"{bundle.BUSSES} changed on disk after this page read it -- "
@@ -6099,49 +6262,165 @@ def create_app(
                               "was saved. Reload to read it as it is now.",
                      "stale": "file", "slot": "bus_sheet"}, status_code=409)
             try:
-                text, summary = source_edit.splice_bus_sheet(original, req.rows)
-            except source_edit.EditError as exc:
-                return JSONResponse({"error": f"{exc}. Nothing was saved.", "stale": "file",
-                                     "slot": "bus_sheet"}, status_code=409)
-            before_rows = [r.values for r in source_edit.read_records(original or "")[1]]
-            after_rows = [r.values for r in source_edit.read_records(text)[1]]
-            update = _sheets_update(show, bus_change=(before_rows, after_rows))
-            if update is not None and update["result"].refusals:
-                return _refusal_response(update, bundle.BUSSES)
-            label = _display_path(path, show)
-            wrote = text != original
-            if wrote:
-                refusal = _write_text(path, text)
-                if refusal is not None:
-                    return refusal
-            said = []
-            if update is not None:
-                spelling, dropped = update["result"].sources_spelling(), update["result"].dropped
-                if _rename_sources_in_sheet(show, spelling, dropped):
-                    said.append(" ".join(
-                        ([ "Renamed sources are written by their new names in it."] if spelling else [])
-                        + (["What it takes out (OFF) is out of its other rows' sources."]
-                           if dropped else [])))
-                said += _outputs_follow(show, update)
-                said += _write_plan_update(show, update, sheet_path=path, before_sha=sha_now,
-                                           slot="bus_sheet")
-            else:
-                said.append("There is no plan.json to update yet: the next build makes one.")
-        if not wrote and not said:
-            message = f"Nothing to save -- {label} already says that, and the plan agrees."
-        else:
-            parts = []
-            if summary["changed"]:
-                parts.append(f"{len(summary['changed'])} row(s) changed")
-            if summary["added"]:
-                parts.append(f"{summary['added']} added")
-            message = (f"Saved {label}" + (f": {', '.join(parts)}" if parts else "") + ". "
-                       if wrote else "") + " ".join(said)
-        payload = _payload_after_save({"slot": "bus_sheet", "path": str(path), "changed": wrote},
-                                      message.strip())
+                saved = save_module.save_bus_sheet(show, _bundle_plan(show), req.rows,
+                                                   record_count=req.record_count,
+                                                   on_written=_follow_saved_plan(show))
+            except save_module.SaveError as exc:
+                return _save_error(exc)
+        if saved.refused:
+            return _refusal_response(saved)
+        payload = _payload_after_save({"slot": "bus_sheet", "path": str(saved.path),
+                                       "changed": saved.wrote}, saved.message)
         payload.update(_bus_sheet_payload(show))
-        payload["notes"] = update["result"].notes if update is not None else []
+        payload["notes"] = saved.notes
         return payload
+
+    # ---- Build Changes -------------------------------------
+    #
+    # The third compile beside Save and Rebuild Plan: the conventions applied,
+    # with the model, to the rows a Save placed or edited and no build has
+    # worked (`build_changes.py`). The preview is `atoo build-changes`, run by
+    # the build's own runner, so its progress and Stop are a build's
+    # (`/api/build/status`, `/api/build/stop`). Keep writes plan.json and the
+    # sheet cells that follow; Apply's own preview writes the desk afterwards.
+
+    def _build_changes_rows(show) -> dict:
+        from atoo import build_changes
+
+        plan = _bundle_plan(show) if show is not None else None
+        rows = build_changes.saved_rows(plan) if plan else []
+        ready, why = ((True, None) if build_changes.provider_factory is not None
+                      else _patch_model_state())
+        standing = app.state.build_changes
+        preview = None
+        if standing and show is not None and standing.get("directory") == show.directory:
+            preview = standing.get("review")
+        return {"rows": [r.to_dict() for r in rows], "model_ready": ready, "model_why": why,
+                "preview": preview}
+
+    @app.get("/api/build/changes")
+    def api_build_changes():
+        return _build_changes_rows(app.state.bundle)
+
+    @app.post("/api/build/changes/preview")
+    def api_build_changes_preview(req: BuildChangesRequest, request: Request):
+        refusal = _setup_only(request) or _refuse_demo("Build Changes")
+        if refusal is not None:
+            return refusal
+        import shutil
+        import tempfile
+
+        from atoo import build_changes
+
+        show = app.state.bundle
+        refusal = (_stale_editor(req.expected_bundle, show, "Nothing was built")
+                   or _build_in_flight(True))
+        if refusal is not None:
+            return refusal
+        if show is None:
+            return JSONResponse({"error": "no show bundle open -- Build Changes works the "
+                                          "rows of a show's sheets"}, status_code=400)
+        plan = _bundle_plan(show)
+        if plan is None:
+            return JSONResponse({"error": "this show has no plan.json yet -- Build Plan "
+                                          "builds the first one"}, status_code=400)
+        if not build_changes.saved_rows(plan):
+            return JSONResponse({"error": "nothing to build: no row on the sheets is saved, "
+                                          "not built"}, status_code=400)
+        ready, why = ((True, None) if build_changes.provider_factory is not None
+                      else _patch_model_state())
+        if not ready:
+            return JSONResponse({"error": f"Build Changes compiles with a model, and none is "
+                                          f"set up here ({why}). Nothing was read or written."},
+                                status_code=400)
+        sources = _build_payload(show, app.state.conventions_path, app.state.build_overrides)
+        scratch = Path(tempfile.mkdtemp(prefix="atoo-build-changes-"))
+        review_path = scratch / "review.json"
+        argv = ["build-changes", "--show", str(show.directory), "--review-json",
+                str(review_path)]
+        if sources["conventions"]["present"] and sources["conventions"].get("path"):
+            argv += ["--conventions", sources["conventions"]["path"]]
+        if app.state.presets_path:
+            argv += ["--presets", app.state.presets_path]
+        app.state.build_changes = None
+
+        def finish(code: int) -> list[dict]:
+            try:
+                review = json.loads(review_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                review = None
+            finally:
+                shutil.rmtree(scratch, ignore_errors=True)
+            if review is None:
+                return []
+            change_set = review.pop("change_set", None)
+            text = review.pop("text", "")
+            plan_sha = review.pop("plan_sha256", None)
+            review["id"] = None
+            if code == 0 and not review.get("refused") and change_set is not None:
+                review["id"] = secrets.token_hex(8)
+            app.state.build_changes = {"id": review["id"], "review": review,
+                                       "change_set": change_set, "text": text,
+                                       "plan_sha": plan_sha, "directory": show.directory}
+            return []
+
+        if not build_run.start(argv, finish, guard_dir=show.directory):
+            shutil.rmtree(scratch, ignore_errors=True)
+            return JSONResponse({"error": "a build is already running"}, status_code=409)
+        return build_run.status()
+
+    @app.post("/api/build/changes/keep")
+    def api_build_changes_keep(req: BuildChangesKeepRequest, request: Request):
+        refusal = _setup_only(request) or _refuse_demo("Build Changes")
+        if refusal is not None:
+            return refusal
+        from atoo import build_changes, preset_library
+
+        show = app.state.bundle
+        refusal = (_stale_editor(req.expected_bundle, show, "Nothing was kept")
+                   or _build_in_flight(True))
+        if refusal is not None:
+            return refusal
+        standing = app.state.build_changes
+        if show is None or not standing or not standing.get("id") \
+                or standing.get("id") != req.id or standing.get("directory") != show.directory:
+            return JSONResponse({"error": "that preview is not the standing one any more -- "
+                                          "Build Changes again, then keep it"}, status_code=409)
+        with save_lock:
+            if conventions_ref.file_sha256(show.plan) != standing["plan_sha"]:
+                app.state.build_changes = None
+                return JSONResponse(
+                    {"error": f"{bundle.PLAN} changed after this preview (a Save, a build, or "
+                              "another tab). Nothing was kept -- Build Changes again.",
+                     "stale": "file"}, status_code=409)
+            # The change set the preview compiled, merged again: no model, and
+            # the same plan, so the same result the page showed.
+            plan = _bundle_plan(show)
+            rows = build_changes.saved_rows(plan)
+            library = preset_library.resolve(app.state.presets_path, plan).library
+            result = build_changes.preview(show.directory, plan, rows, standing["change_set"],
+                                           text=standing["text"], presets=library)
+            if result.refused:
+                return JSONResponse({"error": "; ".join(result.refusals)}, status_code=409)
+            try:
+                written, changed = build_changes.keep(show.directory, result)
+            except (build_changes.BuildChangesError, OSError) as exc:
+                return JSONResponse({"error": str(exc)}, status_code=400)
+            app.state.build_changes = None
+            plan, _error = _load_plan_from_path(str(show.plan))
+            if plan is not None:
+                app.state.plan, app.state.plan_path = plan, str(show.plan)
+                try:
+                    session.follow_sheet_save(
+                        show.plan, _with_plan_rules, sheet=bundle.PLAN,
+                        saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                except Exception:  # noqa: BLE001 -- a watch that cannot rebind restarts it
+                    pass
+        return {"written": written, "plan_changes": changed,
+                "stale_reason": result.stale_reason,
+                "plan_changes_brief": (plan_history.brief(changed)
+                                       if plan_history.strips_changed(changed) else ""),
+                **_build_changes_rows(show)}
 
     # ---- Build step 04 (version H, phase 3) -----------------
 
@@ -6345,6 +6624,16 @@ def create_app(
             plan, show.directory if show is not None else
             (Path(plan_path).parent if plan_path else None),
             show.optional(bundle.INSTRUCTIONS) if show is not None else None)
+        # What the bar's desk said is on each AES50 port, when an apply has
+        # asked it and the plan records no reading of its own: a socket past
+        # the end of a stage box is then an ERROR here, as the apply refuses
+        # it.
+        from atoo import apply as apply_module
+
+        address = ((app.state.console_defaults or {}).get("address") or "").strip()
+        reading = apply_module.AES50_READINGS.get(address)
+        if reading and not (plan.get("meta") or {}).get("aes50_devices"):
+            plan = {**plan, "meta": {**(plan.get("meta") or {}), "aes50_devices": reading}}
         return verify_plan(plan, rows, presets=presets, layers=layers)
 
     def _plan_payload_now(plan: "dict | None", plan_path: "str | None") -> dict:
@@ -6487,8 +6776,8 @@ def create_app(
         model = (_bar_desk() or {}).get("model") or resolve_console_model(plan)
         for code, note in apply_module.full_apply_notes(plan, model):
             findings.append(Diagnostic(
-                severity=Severity.INFO, code=code,
-                message=note.removeprefix("INFO "), where="Apply", source="apply",
+                severity=Severity.NOTE, code=code,
+                message=note.removeprefix("NOTE "), where="Apply", source="apply",
             ).to_dict())
         # The reset to initialized that comes first. The desk is
         # not read here, so the count is an upper bound.
@@ -6500,8 +6789,8 @@ def create_app(
             code, note = "apply.init-off", init_module.NO_INIT_NOTE
         warn = note.startswith("WARNING ")
         findings.append(Diagnostic(
-            severity=Severity.WARNING if warn else Severity.INFO, code=code,
-            message=note.removeprefix("WARNING ").removeprefix("INFO "),
+            severity=Severity.WARNING if warn else Severity.NOTE, code=code,
+            message=note.removeprefix("WARNING ").removeprefix("NOTE "),
             where="Apply", source="apply",
         ).to_dict())
         if warn:
@@ -6681,12 +6970,17 @@ def create_app(
                     demo_cleanup()
             if journal is None:
                 apply_run.publish(result=None)
+                # Refused before a write. A socket past the end of a stage
+                # box is one ERROR per socket in the findings, so the dock
+                # counts them and names the rows.
+                from atoo import apply as apply_module
+                from atoo.verify_plan import stage_box_findings
+
+                reading = apply_module.AES50_READINGS.get(address)
+                if reading and plan_now is not None:
+                    return [f.to_dict() for f in stage_box_findings(plan_now, reading)]
                 return []
-            payload = _apply_payload(
-                journal,
-                journal_path if confirmed else None,
-                _apply_abort_reason(apply_run.status()["log"]),
-            )
+            payload = _apply_payload(journal, journal_path if confirmed else None)
             # The desk as this plan leaves it, as scribble
             # strips, with the strips the write changes marked.
             from atoo import desk_view
@@ -6713,6 +7007,21 @@ def create_app(
             return JSONResponse({"error": "an apply is already running"}, status_code=409)
         return apply_run.status()
 
+    @app.post("/api/apply/stop")
+    def api_apply_stop(request: Request):
+        """The Apply screen's Stop, while an apply, patch or undo is writing. The write loop sees it before its next setting, stops,
+        and files its journal; the run ends like one that lost the desk, and
+        `GET /api/apply/status` then carries the journal and the ERROR that
+        says how many writes landed. A desk write: this laptop's browser only."""
+        refusal = _setup_only(request)
+        if refusal is not None:
+            return refusal
+        if not apply_run.running or apply_run.preview:
+            return JSONResponse({"error": "nothing is writing to the desk -- nothing to stop"},
+                                status_code=409)
+        apply_run.stop()
+        return apply_run.status()
+
     @app.get("/api/apply/status")
     def api_apply_status():
         # Always a 200: `idle` before any apply, then `running`, then
@@ -6732,41 +7041,26 @@ def create_app(
             argv += ["--timeout", str(defaults["timeout"])]
         return argv
 
-    def _review_id(key: "tuple | None") -> "str | None":
-        """A short name for one `_patch_key`: what a writable preview's
-        review carries as `review_id`, and what a confirmed write's
-        `expected_review_id` must equal."""
-        if key is None:
-            return None
-        return hashlib.sha256(repr(key).encode()).hexdigest()[:16]
-
     # ---- Patch: a typed change ------------------------------
     # `atoo patch --show DIR` behind the same buttons, the same one
     # arming checkbox and the same runner -- see `PatchRunRequest`. The
     # review is the command's own `--review-json`; the one thing this adds is keeping the change set a preview compiled,
-    # so the write is that change set and not a second model call's.
+    # so the write is that change set and not a second model call's. What a
+    # preview reviewed is `patch.preview_key`, the one `atoo patch` keeps in
+    # the show for its own `--confirm`; its short name,
+    # `patch.key_id`, is what a writable preview's review carries as
+    # `review_id` and a confirmed write's `expected_review_id` must equal.
 
     def _patch_key(show, text: str, change_set: "dict | None", allow: list[str],
                    console: str = "") -> "tuple | None":
-        """What a patch preview reviewed: the plan on the desk, the journal
-        stack, the strips opened by hand and the console, plus the change
-        text and the compiled change set. A write is armed only for a key
-        equal to the last clean preview's."""
-        import hashlib
+        from atoo import patch as patch_engine
 
-        from atoo import journal_stack
+        return patch_engine.preview_key(show, text, change_set, allow, console)
 
-        try:
-            stack = tuple(e.id for e in journal_stack.entries(show.directory))
-            plan = (show.plan.stat().st_mtime_ns,
-                    hashlib.sha256(show.plan.read_bytes()).hexdigest()) \
-                if show.plan.is_file() else (None, None)
-        except (OSError, journal_stack.JournalStackError):
-            return None
-        compiled = hashlib.sha256(json.dumps(change_set, sort_keys=True).encode()).hexdigest() \
-            if change_set is not None else None
-        return ("patch", str(show.directory), text.strip(), compiled, *plan,
-                tuple(sorted(allow)), console, stack)
+    def _review_id(key: "tuple | None") -> "str | None":
+        from atoo import patch as patch_engine
+
+        return patch_engine.key_id(key)
 
     @app.post("/api/patch/run")
     def api_patch_run(req: PatchRunRequest, request: Request):
@@ -6904,6 +7198,41 @@ def create_app(
                     demo_cleanup()
             if review is not None:
                 review["withheld_groups"] = _withheld_groups(review.get("withheld") or [])
+                plans = review.pop("plans", None)
+                if (not confirmed and not demo and code == 0 and isinstance(plans, dict)
+                        and not review.get("blocked")):
+                    from atoo import journal_stack
+                    keep_id = secrets.token_hex(8)
+                    app.state.patch_keep = {
+                        "id": keep_id, "before": plans.get("before"),
+                        "after": plans.get("after"),
+                        "label": "the change " + repr(str((review.get("change") or {})
+                                                          .get("name") or "as previewed"))}
+                    review["keep_id"] = keep_id
+                if isinstance(review.get("desk"), dict) and journal is not None:
+                    # Each tile opens Detail, as a full preview's do: its rows,
+                    # now and after, from this run's own journal.
+                    from atoo import desk_view
+                    desk_view.patch_tiles(review["desk"], [
+                        {"address": w.address, "description": w.description, "status": w.status,
+                         "prior_value": w.prior_value, "intended_value": w.intended_value,
+                         "would_change": w.would_change, "forced_by": w.forced_by,
+                         "mirrored_by": w.mirrored_by}
+                        for w in _write_records(journal)])
+                elif isinstance(review.get("desk"), dict) and review.get("planned"):
+                    # A refused change has no preview journal:
+                    # its tiles open Detail with what it would have written,
+                    # and each verify error shows on the strips it names.
+                    from atoo import desk_view
+                    preflight = review.get("preflight") or {}
+                    errors = [f for f in ((preflight.get("verify") or {}).get("findings") or [])
+                              if f.get("severity") == "error"]
+                    desk_view.patch_tiles(review["desk"], review["planned"], errors)
+                    review["desk"]["refused"] = True
+                elif isinstance(review.get("desk"), dict):
+                    # No preview journal and nothing planned, so no tiles: the
+                    # legend says why, rather than leaving tiles that do nothing.
+                    review["desk"]["tiles_note"] = _no_tiles_note(review)
             compiled = ((review or {}).get("change") or {}).get("change_set")
             # Not for the Demo: its writes are refused, so a
             # preview there arms nothing -- no review recorded, no review id.
@@ -6918,9 +7247,7 @@ def create_app(
             apply_run.publish(review=review)
             payload = None
             if journal is not None:
-                payload = _apply_payload(
-                    journal, journal_path if confirmed else None,
-                    _apply_abort_reason(apply_run.status()["log"]))
+                payload = _apply_payload(journal, journal_path if confirmed else None)
             apply_run.publish(result=payload)
             return _patch_findings(review, payload,
                                    DEMO_CONSOLE_LABEL if demo else address)
@@ -6934,15 +7261,17 @@ def create_app(
                                 status_code=409)
         return apply_run.status()
 
-    # ---- Keep a change in the show --------------------
+    # ---- Keep a change in the show -------------------------------------------
 
     @app.post("/api/patch/promote")
     def api_patch_promote(req: PromoteRequest, request: Request):
-        """Preview, or with `confirm` write, the promotion of one recorded
-        change: `promote.promotion` and `promote.write`, the functions the
-        CLI's `--promote` calls, so the page and the terminal say the same
-        thing. plan.json is never touched."""
-        refusal = _setup_only(request) or _refuse_demo("promoting a change")
+        """Preview, or with `confirm` write, keeping one change in the show:
+        `promote.keeping` and `promote.write`, the functions the CLI's
+        `--promote` calls, so the page and the terminal say the same thing.
+        `ref` names a written change, `keep_id` the standing Patch preview.
+        plan.json and the sheets the change touches are written; instructions.md
+        never is."""
+        refusal = _setup_only(request) or _refuse_demo("keeping a change in the show")
         if refusal is not None:
             return refusal
         from atoo import journal_stack, promote
@@ -6951,19 +7280,56 @@ def create_app(
         if show is None:
             return JSONResponse({"error": "no show bundle open"}, status_code=400)
         try:
-            result = promote.promotion(show.directory, req.ref)
+            if req.keep_id:
+                standing = app.state.patch_keep
+                if not standing or standing.get("id") != req.keep_id:
+                    return JSONResponse(
+                        {"error": "that preview is not the standing one any more -- preview "
+                                  "the change again, then keep it"}, status_code=409)
+                result = promote.keeping(show.directory, standing["before"], standing["after"],
+                                         standing["label"])
+            elif req.ref:
+                result = promote.promotion(show.directory, req.ref)
+            else:
+                return JSONResponse({"error": "name the change to keep"}, status_code=400)
         except (promote.PromoteError, journal_stack.JournalStackError) as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
         written: list[str] = []
         if req.confirm and not result.already:
+            # A write to the show's files: from a page showing
+            # this show, never while a build is about to replace plan.json,
+            # and under the lock every Save takes.
+            refusal = (_stale_editor(req.expected_bundle, show, "Nothing was kept")
+                       or _build_in_flight(True))
+            if refusal is not None:
+                return refusal
             try:
-                written = promote.write(show.directory, result)
+                with save_lock:
+                    written = promote.write(show.directory, result)
             except OSError as exc:
                 return JSONResponse({"error": str(exc)}, status_code=500)
+            # plan.json changed on disk: the page's plan, and a Watch on it,
+            # read the kept one, as after a Save in Build's step 04.
+            plan, _error = _load_plan_from_path(str(show.plan))
+            if plan is not None and app.state.bundle is not None \
+                    and app.state.bundle.directory == show.directory:
+                app.state.plan, app.state.plan_path = plan, str(show.plan)
+                try:
+                    session.follow_sheet_save(
+                        show.plan, _with_plan_rules,
+                        sheet=next((f for f in written if f != bundle.PLAN), bundle.PLAN),
+                        saved_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+                except Exception:  # noqa: BLE001 -- a watch that cannot rebind restarts it
+                    pass
         return {"label": result.label, "already": result.already,
                 "summary": result.summary(), "infos": result.infos,
-                "rows": len(result.rows), "written": written,
-                "confirmed": bool(req.confirm)}
+                "files": result.files(), "written": written,
+                "confirmed": bool(req.confirm),
+                # What keeping it changed in plan.json, and the way back: Back out in Build's step 04.
+                "plan_changes": result.plan_changes,
+                "plan_changes_brief": (plan_history.brief(result.plan_changes)
+                                       if plan_history.strips_changed(result.plan_changes)
+                                       else "")}
 
     # ---- The journal stack, drawn on Apply ------------------
 
@@ -7124,7 +7490,10 @@ def create_app(
         return apply_run.status()
 
     @app.post("/api/ping")
-    def api_ping(req: PingRequest):
+    def api_ping(req: PingRequest, request: Request):
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         # `atoo ping` (FR-X.16) behind a button: ONE OSC
         # round trip, nothing else read, socket closed. Safe mid-show, and
         # that is the whole reason it is the only console contact this
@@ -7193,7 +7562,7 @@ def create_app(
         return dict(app.state.console_defaults or {})
 
     @app.post("/api/console")
-    def api_console_set(req: ConsoleSetRequest):
+    def api_console_set(req: ConsoleSetRequest, request: Request):
         """Change the one console -- Ping, Apply, Patch, Undo and Watch all
         use it -- without restarting `atoo ui`.
 
@@ -7227,6 +7596,9 @@ def create_app(
         reading the other desk. The answer is the console, plus `bundle`
         (the open bundle's payload, or None) and `bundle_changed`, so the
         page redraws the bar and every mode from one reply."""
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         if not req.demo:
             address = (req.address or "").strip()
             if not _CONSOLE_ADDRESS_RE.match(address):
@@ -7305,15 +7677,23 @@ def create_app(
                 "bundle_changed": bundle_changed}
 
     @app.get("/api/watch-conditions")
-    def api_watch_conditions():
+    def api_watch_conditions(request: Request):
         # No watch-conditions file loaded (no `--watch-conditions` at
         # startup, and no successful `POST /api/watch-conditions/load`
         # yet) -- a 404 with a small, documented body, same shape as
         # `GET /api/plan`'s "no plan loaded".
+        lan = _from_lan(request)
         if app.state.watch_conditions is None:
             return JSONResponse({"error": "no watch-conditions file loaded",
-                                 "bundle_file": _watch_bundle_file()}, status_code=404)
-        return _watch_payload()
+                                 "bundle_file": _lan_watch_file(_watch_bundle_file(), lan)},
+                                status_code=404)
+        payload = _watch_payload()
+        if lan:
+            # The conditions and their sentences; the file by its name.
+            payload = {**payload,
+                       "path": Path(payload["path"]).name if payload.get("path") else None,
+                       "bundle_file": _lan_watch_file(payload.get("bundle_file"), lan)}
+        return payload
 
     @app.post("/api/watch-conditions/load")
     def api_watch_conditions_load(req: WatchConditionsLoadRequest, request: Request):
@@ -7333,7 +7713,10 @@ def create_app(
         return _watch_payload()
 
     @app.post("/api/watch-conditions/check")
-    def api_watch_conditions_check(req: WatchConditionsCheckRequest):
+    def api_watch_conditions_check(req: WatchConditionsCheckRequest, request: Request):
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         # The Watch editor's inline check. Pure -- reads and
         # writes nothing, so it needs no local-only guard. One entry per
         # row, in order: `{"channel"|"field"|"value": reason}` for each
@@ -7420,7 +7803,7 @@ def create_app(
             return JSONResponse({"error": str(exc)}, status_code=400)
 
         try:
-            Path(req.path).write_text(text, encoding="utf-8")
+            bundle.atomic_write(req.path, text)
         except OSError as exc:
             return JSONResponse(
                 {"error": f"couldn't write watch-conditions file {req.path!r}: {exc.strerror}"},
@@ -7513,11 +7896,15 @@ def create_app(
 
     @app.post("/api/watch/start")
     async def api_start(req: ConnectRequest, request: Request):
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         # async def, not sync -- FastAPI runs a sync path operation in a
         # worker thread pool, where there's no event loop for
         # asyncio.get_running_loop() to find. WatchSession.start's own
-        # blocking work (opening a console) happens later, inside the
-        # background thread it spawns, so nothing here blocks this loop.
+        # blocking work (opening a console, and waiting for a stopped loop
+        # still finishing a read) happens later, inside the background
+        # thread it spawns, so nothing here blocks this loop.
         loop = asyncio.get_running_loop()
 
         # An optional watch-conditions file, loaded and
@@ -7603,6 +7990,16 @@ def create_app(
             open_plan = _open_plan_dict()
             if open_plan is not None:
                 extra["plan"] = open_plan
+            # The desks the open show was written to, which the
+            # desk that answers is checked against (W007).
+            if app.state.bundle is not None:
+                from atoo import journal_stack
+
+                desks = journal_stack.desks_written(app.state.bundle.directory)
+                if desks:
+                    extra["expected_desks"] = desks
+                    extra["expected_from"] = (
+                        f"the journals of {app.state.bundle.directory.name}")
 
             # Names at Start and every N readings, as
             # `atoo watch` does; every reading with per_leaf.
@@ -7644,12 +8041,18 @@ def create_app(
             "Content-Disposition": 'attachment; filename="atoo-findings.jsonl"'})
 
     @app.post("/api/watch/stop")
-    def api_stop():
+    def api_stop(request: Request):
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         session.stop()
         return session.status()
 
     @app.post("/api/watch/virtual-soundcheck")
-    def api_virtual_soundcheck(req: VirtualSoundcheckRequest):
+    def api_virtual_soundcheck(req: VirtualSoundcheckRequest, request: Request):
+        refusal = _local_only(request, WATCH_CONTROLS)
+        if refusal is not None:
+            return refusal
         # The Virtual soundcheck switch, changed while a watch runs. Before
         # Start it rides the Start request instead, so a press with no
         # watch running changes nothing and says so.
@@ -7704,5 +8107,26 @@ def create_app(
             pass
         finally:
             session.unsubscribe(queue)
+
+    # A path holding a NUL byte reaches `open`, `Path.exists` and their
+    # kind in a dozen handlers, which raise `ValueError: embedded null
+    # byte` -- a 500, where every failure here is a sentence.
+    # One handler turns that one error into a 400; any other ValueError is
+    # still the bug it is.
+    @app.exception_handler(ValueError)
+    async def _nul_in_a_path(request, exc):
+        if "embedded null" not in str(exc):
+            raise exc
+        return JSONResponse(
+            {"error": "a path in this request holds a character no file name can have "
+                      "(a NUL byte). Nothing was read or written."}, status_code=400)
+
+    # The perimeter, outermost: every HTTP request and
+    # WebSocket is checked before any handler runs -- a Host that is not
+    # this machine's address is refused, and a client that is not this
+    # laptop reaches only the read-only Watch page (`perimeter`).
+    from atoo import perimeter
+
+    app.add_middleware(perimeter.Perimeter)
 
     return app

@@ -69,6 +69,7 @@ def _alt_rows(page):
 
 def test_the_page_regrades_the_alternate_rows_with_the_switch(home, demo_copy, monkeypatch, tmp_path):
     sync_api = pytest.importorskip("playwright.sync_api")
+    expect = sync_api.expect
     uvicorn = pytest.importorskip("uvicorn")
     chromium = os.environ.get("ATOO_TEST_CHROMIUM", "/opt/pw-browsers/chromium")
     if not Path(chromium).exists():
@@ -104,15 +105,20 @@ def test_the_page_regrades_the_alternate_rows_with_the_switch(home, demo_copy, m
                 assert toggle.get_attribute("aria-checked") == "false" and not tag.is_visible()
                 page.fill("#interval", "0.5")
                 page.click("#start-btn")
-                page.wait_for_selector("#alert-body tr:has-text('C004')", timeout=30000)
+                # Both alternate rows, as warnings (they may arrive in separate
+                # reads, so this waits for the pair rather than the first).
+                page.wait_for_function(
+                    "[...document.querySelectorAll('#alert-body tr')]"
+                    ".filter(r => /C004/.test(r.innerText) && /WARNING/i.test(r.innerText)).length === 2",
+                    timeout=30000)
                 assert _alt_rows(page).count() == 2
-                assert all("WARNING" in t.upper() for t in _alt_rows(page).all_inner_texts())
 
-                # On: the tag appears at once, the rows become INFO and say why.
+                # On: the tag appears, the rows become INFO and say why.
                 toggle.click()
-                assert toggle.locator(".word").inner_text() == "On"
-                assert toggle.get_attribute("aria-checked") == "true"
-                assert tag.is_visible() and tag.inner_text().lower() == "virtual soundcheck"
+                expect(toggle.locator(".word")).to_have_text("On")
+                expect(toggle).to_have_attribute("aria-checked", "true")
+                expect(tag).to_be_visible()
+                assert tag.inner_text().lower() == "virtual soundcheck"
                 page.wait_for_function(
                     "[...document.querySelectorAll('#alert-body tr')]"
                     ".filter(r => /C004/.test(r.innerText) && /INFO/i.test(r.innerText)).length === 2",
@@ -134,7 +140,8 @@ def test_the_page_regrades_the_alternate_rows_with_the_switch(home, demo_copy, m
 
                 # Off: a strip still on its alternate is a warning again.
                 toggle.click()
-                assert toggle.locator(".word").inner_text() == "Off" and not tag.is_visible()
+                expect(toggle.locator(".word")).to_have_text("Off")
+                expect(tag).to_be_hidden()
                 page.wait_for_function(
                     "[...document.querySelectorAll('#alert-body tr')]"
                     ".filter(r => /C004/.test(r.innerText) && /WARNING/i.test(r.innerText)).length === 2",

@@ -449,7 +449,8 @@ def _claude_payload(monkeypatch, capsys, **kwargs):
         sent.update(json.loads(req.data))
         return Resp(b'data: {"type": "content_block_delta", "delta": '
                     b'{"type": "text_delta", "text": "ok"}}\n\n'
-                    b'data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}\n\n')
+                    b'data: {"type": "message_delta", "delta": {"stop_reason": "end_turn"}}\n\n'
+                    b'data: {"type": "message_stop"}\n\n')
 
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen", fake)
     provider = ClaudeProvider(api_key="k", **kwargs)
@@ -465,8 +466,8 @@ def test_thinking_summaries_are_requested_and_not_announced(monkeypatch, capsys)
     below)."""
     sent, err = _claude_payload(monkeypatch, capsys)
     assert sent["thinking"] == {"type": "adaptive", "display": "summarized"}
-    assert "INFO thinking summaries requested" not in err
-    assert "INFO thinking" not in err
+    assert "NOTE thinking summaries requested" not in err
+    assert "NOTE thinking" not in err
 
 
 def test_a_summary_is_shown_as_the_thinking_line_and_never_counted():
@@ -501,6 +502,7 @@ def test_claude_feeds_summaries_to_the_thinking_line(monkeypatch):
         {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "{}"}},
         {"type": "message_delta", "delta": {"stop_reason": "end_turn"},
          "usage": {"output_tokens": 4000}},
+        {"type": "message_stop"},
     ])
     monkeypatch.setattr("atoo.ai_provider.urllib.request.urlopen",
                         lambda req, timeout=None: Resp(raw))
@@ -520,7 +522,7 @@ def test_thinking_summaries_can_be_turned_off(monkeypatch, capsys):
     assert provider_from_env().thinking_summaries is False
     sent, err = _claude_payload(monkeypatch, capsys, thinking_summaries=False)
     assert "thinking" not in sent
-    assert "INFO thinking summaries" not in err
+    assert "NOTE thinking summaries" not in err
 
 
 def test_thinking_summaries_are_not_forced_on_a_model_that_would_think_differently(
@@ -529,7 +531,7 @@ def test_thinking_summaries_are_not_forced_on_a_model_that_would_think_different
     thinking on -- a change in cost, not in display. Not sent; said."""
     sent, err = _claude_payload(monkeypatch, capsys, model="an-older-claude-model")
     assert "thinking" not in sent
-    assert "INFO thinking summaries not requested" in err
+    assert "NOTE thinking summaries not requested" in err
 
 
 def test_the_api_stream_setting_is_read_from_the_environment(monkeypatch):

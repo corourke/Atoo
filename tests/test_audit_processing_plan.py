@@ -77,7 +77,7 @@ def test_a_high_pass_where_the_plan_puts_it_is_silent_at_the_desks_nearest_step(
 
 def test_a_high_pass_at_another_frequency_is_a_warning_naming_both():
     [f] = _cv008(_desk(**{"flt/lc": 1, "flt/lcf": 80.19641876}), _plan(_entry(hpf_hz=120)))
-    assert (f.rule_id, f.severity) == ("CV008", Severity.WARNING)
+    assert (f.rule_id, f.severity) == ("CV008", Severity.INFO)
     assert f.message == ('CH 1 "Kick": plan says the high-pass is 120Hz, live console reads '
                          "80.2Hz (more than a step apart).")
     assert f.addresses == ("/ch/1/flt/lcf",)

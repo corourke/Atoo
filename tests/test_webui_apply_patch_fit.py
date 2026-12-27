@@ -70,7 +70,7 @@ def test_a_patch_preview_does_not_scroll_the_page_sideways_at_390px(
                 page.click("#nav-apply")
                 page.click("#apply-mode-amend")
                 page.fill("#patch-change-text", TEXT)
-                page.click("#apply-preview-btn")
+                page.click("#patch-run-btn")
                 page.wait_for_function(
                     "document.getElementById('patch-timing').innerText.includes('Timing')",
                     timeout=60000)

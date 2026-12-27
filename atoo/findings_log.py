@@ -18,6 +18,13 @@ once per pass, so a crash or Ctrl-C loses nothing:
 - one **footer** (`"type": "footer"`) on a clean stop (the count reached or
   Ctrl-C).
 
+The Watch page keeps the same lines in memory for its Save findings
+(`RecentLines`), and a Watch left running for days must not grow that
+without end: it keeps the header, the baseline pass and the
+last `RecentLines.KEEP` lines, with one **omitted** line (`"type":
+"omitted"`) between them saying how many passes were left out. The file
+`--findings-log` writes is never cut: it is the full record.
+
 It only ever writes to the file it is given. It never touches the desk and
 holds no secret: the header names the address the user typed and nothing from
 the environment, and no field of a finding is a key.
@@ -26,6 +33,7 @@ the environment, and no field of a finding is a key.
 from __future__ import annotations
 
 import json
+from collections import deque
 from datetime import datetime, timezone
 from typing import IO, Callable
 
@@ -99,6 +107,49 @@ def unanswered(state) -> dict | None:
     if not families and not caveat:
         return None
     return {"coverage": caveat, "unasked": {k: len(v) for k, v in families.items()}}
+
+
+class RecentLines:
+    """A text sink for an in-memory findings log that stays bounded: the
+    first two lines (the header and the baseline pass), then the last `keep`
+    lines, with an `omitted` line naming how many were left out between."""
+
+    #: About 11 hours of passes at Watch's default 2-second interval, a few
+    #: megabytes: a long service's log, without growing for days.
+    KEEP = 20_000
+
+    def __init__(self, keep: "int | None" = None) -> None:
+        self._head: list[str] = []
+        self._tail: deque[str] = deque(maxlen=keep if keep is not None else self.KEEP)
+        self._partial = ""
+        self.omitted = 0
+
+    def write(self, text: str) -> int:
+        lines = (self._partial + text).split("\n")
+        self._partial = lines.pop()
+        for line in lines:
+            if len(self._head) < 2:
+                self._head.append(line)
+                continue
+            if len(self._tail) == self._tail.maxlen:
+                self.omitted += 1
+            self._tail.append(line)
+        return len(text)
+
+    def flush(self) -> None:
+        pass
+
+    def close(self) -> None:
+        pass
+
+    def getvalue(self) -> str:
+        lines = list(self._head)
+        if self.omitted:
+            lines.append(json.dumps({"type": "omitted", "lines": self.omitted,
+                                     "why": "the page keeps the last lines of a long session; "
+                                            "atoo watch --findings-log keeps them all"}))
+        lines.extend(self._tail)
+        return "".join(line + "\n" for line in lines) + self._partial
 
 
 class FindingsLog:

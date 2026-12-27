@@ -105,7 +105,7 @@ def _rules():
 
 
 def _ids(findings, *, at_least=Severity.WARNING):
-    order = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2}
+    order = {Severity.ERROR: 0, Severity.WARNING: 1, Severity.INFO: 2, Severity.NOTE: 3}
     return sorted(f.rule_id for f in findings if order[f.severity] <= order[at_least])
 
 
@@ -140,7 +140,7 @@ def test_a_read_that_skipped_aes50_says_the_route_could_not_be_checked():
     assert "R002" not in {f.rule_id for f in findings}
     unchecked = [f for f in findings if f.rule_id == "R007"]
     assert len(unchecked) == 6
-    assert all(f.severity is Severity.INFO for f in unchecked)
+    assert all(f.severity is Severity.NOTE for f in unchecked)
     assert unchecked[0].message == (
         'BUS 1 "MON1" reaches none of the output sockets read (LCL 1-8), but the outputs of '
         "AES50-A (the desk reports a device on it) were not read, so whether it reaches an "
@@ -254,10 +254,10 @@ def test_the_same_matrix_with_no_monitor_listening_is_reported():
 # --------------------------------------------------------------------------
 
 
-def test_kick_out_of_both_busses_is_a_warning_naming_them():
+def test_kick_out_of_both_busses_is_an_info_naming_them():
     state = _state(**{"/ch/1/send/7/on": 0, "/ch/1/send/8/on": 0})
     findings = route_drift_findings(state, PLAN)
-    assert [(f.rule_id, f.severity) for f in findings] == [("CV016", Severity.WARNING)]
+    assert [(f.rule_id, f.severity) for f in findings] == [("CV016", Severity.INFO)]
     assert findings[0].message == (
         'CH 1 "Kick": the plan sends it to Drums and Drums Comp; neither send is on. '
         "Its signal reaches nothing the plan routes it to.")
@@ -307,9 +307,9 @@ def test_an_unread_route_is_not_judged():
 # --------------------------------------------------------------------------
 
 
-def test_the_vocals_bus_muted_is_a_warning():
+def test_the_vocals_bus_muted_is_an_info():
     [finding] = mute_drift_findings(_state(**{"/bus/9/mute": 1}), PLAN)
-    assert (finding.rule_id, finding.severity) == ("CV017", Severity.WARNING)
+    assert (finding.rule_id, finding.severity) == ("CV017", Severity.INFO)
     assert finding.message == 'BUS 9 "Vocals" is muted on the desk; the plan leaves it unmuted.'
 
 

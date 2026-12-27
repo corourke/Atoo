@@ -132,7 +132,7 @@ def _codes(plan, rows=()):
 def test_one_value_putting_48v_on_a_pair_is_announced_at_info():
     found = [d for d in inferred.inferred_diagnostics(_plan(_channel(pair_phantom=None)))
              if d.code == inferred.CODE_PAIR_PHANTOM]
-    assert len(found) == 1 and found[0].severity.value == "info"
+    assert len(found) == 1 and found[0].severity.value == "note"
     assert "OH" in found[0].message
     assert inferred.CODE_PAIR_PHANTOM in _codes(_plan(_channel(pair_phantom=None)))
 
@@ -235,7 +235,7 @@ def test_build_gives_the_pair_one_value_on_if_either_row_wants_it(first, second,
     plan, oh, [info] = _build(csv)
     assert oh["source"]["phantom"] is True and oh["source"]["pair_phantom"] is True
     assert _vph_values(plan) == {"/io/in/A/5/vph": 1, "/io/in/A/6/vph": 1}
-    assert info.severity.value == "info"
+    assert info.severity.value == "note"
     assert f"{asked!r} asks for it and {other!r} does not" in info.message
     assert f"split the pair into two mono channels if you want {other!r} without 48V" in info.message
     assert "phantom.pair-differs" not in [f.code for f in verify_plan(plan).findings]

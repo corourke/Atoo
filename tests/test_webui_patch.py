@@ -348,10 +348,12 @@ def test_the_page_draws_edits_and_offers_to_keep_a_change(assets):
     assert "armCheckbox" not in handler and "arm:" not in handler
 
 
-def test_keep_this_in_the_show_previews_then_writes_the_bundle_files(client, desk, model):
+def test_keep_this_in_the_show_previews_then_writes_the_plan_and_the_sheets(client, desk, model):
+    """Keeping a written change puts it into plan.json and the input list, file by
+    file after a preview; instructions.md is never written."""
     directory = client.bundle_directory
     (directory / "input.csv").write_text(
-        "socket,name,category,type,model,phantom,notes\nA 18,T.Sax SM57,horns,Mic,,FALSE,\n")
+        "patch,name,category,type,model,phantom,notes\nA 18,T.Sax SM57,horns,Mic,,FALSE,\n")
     (directory / "instructions.md").write_text("# Show\n")
     plan_before = (directory / "plan.json").read_bytes()
     _preview(client)
@@ -362,15 +364,37 @@ def test_keep_this_in_the_show_previews_then_writes_the_bundle_files(client, des
     r = client.post("/api/patch/promote", json={"ref": row["id"]})
     assert r.status_code == 200, r.json()
     body = r.json()
-    assert body["rows"] == 3 and body["written"] == [] and TEXT in body["summary"]
-    assert (directory / "instructions.md").read_text() == "# Show\n"
-
-    r = client.post("/api/patch/promote", json={"ref": row["id"], "confirm": True})
-    assert r.json()["written"] == ["instructions.md", "input.csv"]
-    assert TEXT in (directory / "instructions.md").read_text()
-    assert "Trumpet" in (directory / "input.csv").read_text()
+    assert body["files"] == ["input.csv", "plan.json"] and body["written"] == []
+    assert "row 'Trumpet' added" in body["summary"]
     assert (directory / "plan.json").read_bytes() == plan_before
+
+    r = client.post("/api/patch/promote", json={"ref": row["id"], "confirm": True,
+                                                "expected_bundle": str(directory)})
+    assert r.json()["written"] == ["input.csv", "plan.json"]
+    assert "Trumpet" in (directory / "input.csv").read_text()
+    plan = json.loads((directory / "plan.json").read_text())
+    assert "Trumpet" in [c["name"] for c in plan["channels"]]
+    assert (directory / "instructions.md").read_text() == "# Show\n"
     assert client.post("/api/patch/promote", json={"ref": row["id"]}).json()["already"]
+
+
+def test_keep_this_in_the_show_from_a_standing_preview(client, desk, model):
+    """The standing Patch preview carries a `keep_id` (its two plans stay on the server, not in
+    the review), and keeping it writes the show's files without touching the desk."""
+    directory = client.bundle_directory
+    (directory / "input.csv").write_text(
+        "patch,name,category,type,model,phantom,notes\nA 18,T.Sax SM57,horns,Mic,,FALSE,\n")
+    status = _preview(client)
+    review = status["review"]
+    assert review["keep_id"] and "plans" not in review
+    r = client.post("/api/patch/promote", json={"keep_id": review["keep_id"], "confirm": True,
+                                                "expected_bundle": str(directory)})
+    assert r.status_code == 200, r.json()
+    assert r.json()["written"] == ["input.csv", "plan.json"]
+    assert r.json()["label"] == "the change 'Horns for tonight'"
+    assert _writes(desk) == []
+    assert client.post("/api/patch/promote",
+                       json={"keep_id": "not-the-one"}).status_code == 409
 
 
 def test_keep_this_in_the_show_refuses_an_unknown_change(client):

@@ -264,7 +264,8 @@ from atoo import apply as apply_module
 from atoo import console_facts as facts
 from atoo import audit
 from atoo import inferred
-from atoo import plan_compat
+from atoo import plan_outputs
+from atoo import input_list
 from atoo.audit import ConsoleState, is_in_use, source_is_named
 from atoo.verify_plan import resolve_console_model
 
@@ -773,16 +774,68 @@ EDITABLE_WORDS = {"channels": "channel", "busses": "bus", "dcas": "dca",
 
 def format_value(path: str, value) -> str:
     """A field's value as a review line shows it: a patch as the socket it
-    names ("A 5", "LCL 3+4"), unset as "(unset)", anything else as compact
-    JSON -- cut short, because a review line is read, not parsed."""
+    names ("A 5", "LCL 3+4"), where an object goes out in words ("Main 1 and
+    AES50-A 41, SC 1"), unset as "(unset)", anything else as
+    compact JSON -- cut short, because a review line is read, not parsed."""
     if value is None:
         return "(unset)"
-    if path.split(".")[0] == "patch" and isinstance(value, dict) \
+    head = path.split(".")[0]
+    if head == "patch" and isinstance(value, dict) \
             and isinstance(value.get("group"), str):
         sockets = [str(x) for x in value.get("sockets") or []]
         return f"{value['group']} {'+'.join(sockets)}".strip()
+    if head in ("patches", "destination", "destinations"):
+        return out_words(value)
+    if isinstance(value, list) and all(isinstance(v, (str, int, float)) for v in value):
+        return ", ".join(str(v) for v in value) or "none"      # a DCA list, tags: words, not JSON
     text = json.dumps(value, separators=(", ", ": "), default=str)
     return text if len(text) <= 120 else text[:117] + "..."
+
+
+def socket_words(sockets) -> str:
+    """`[("A", 47), ("A", 48), ("LCL", 7)]` -> "AES50-A 47-48, LCL 7": a run of
+    consecutive sockets of one group as a range, in the order given."""
+    runs: list[list] = []
+    for group, n in sockets:
+        if runs and runs[-1][0] == group and runs[-1][2] == n - 1:
+            runs[-1][2] = n
+        else:
+            runs.append([group, n, n])
+    return ", ".join(input_list.format_socket(g, a) + (f"-{b}" if b != a else "") for g, a, b in runs)
+
+
+def _clause_sockets(value) -> list[tuple[str, int]]:
+    out = []
+    for clause in value if isinstance(value, list) else [value]:
+        if isinstance(clause, dict) and isinstance(clause.get("group"), str):
+            out += [(clause["group"], n) for n in clause.get("sockets") or [] if isinstance(n, int)]
+    return out
+
+
+def out_words(value) -> str:
+    """Where a destination, a list of them, or a list of patch clauses goes out, in words: "Main 1",
+    "AES50-A 41, SC 1", "Main 1 and SC 3", "none"."""
+    if isinstance(value, list) and all(isinstance(v, dict) and "group" in v for v in value):
+        return socket_words(_clause_sockets(value)) or "none"
+    parts: list[str] = []
+    for d in value if isinstance(value, list) else [value]:
+        if not isinstance(d, dict):
+            continue
+        if d.get("type") == "main":
+            parts.append(f"Main {d.get('index') or 1}")
+        elif d.get("type") == "dedicated_output":
+            parts.append(socket_words(_clause_sockets(plan_outputs.output_patches(d))) or "no socket")
+        elif "group" in d:
+            parts.append(socket_words(_clause_sockets(d)))
+    return " and ".join(p for p in parts if p) or "none"
+
+
+def _object_sockets(key: str, entry) -> list[tuple[str, int]]:
+    if not isinstance(entry, dict):
+        return []
+    if key == "busses":
+        return list(dict.fromkeys(_bus_output_sockets(entry)))
+    return list(dict.fromkeys(_clause_sockets(plan_outputs.output_patches(entry))))
 
 
 def describe_sends(old: list, new: list) -> str:
@@ -959,7 +1012,11 @@ def _is_ours_or_blank(desk_name: str | None, expected: str | None) -> bool:
     if desk_name is None or not desk_name.strip():
         return True
     text = desk_name.strip()
-    if expected is not None and text == str(expected).strip():
+    # The name as the desk holds it: "Cafe" for a plan's "Cafe" with its
+    # accent.
+    from atoo import desk_text
+
+    if expected is not None and desk_text.same(text, str(expected).strip()):
         return True
     return bool(_FACTORY_STRIP_LABEL_RE.match(text))
 
@@ -1269,6 +1326,8 @@ class Amendment:
             lines.append("  fields changed on objects already on the desk (only these; "
                          "nothing else on them is written):")
             for edit in self.edits:
+                if format_value(edit.path, edit.old) == format_value(edit.path, edit.new):
+                    continue            # the same in every word a reader sees ("stated" dropped, say)
                 lines.append(f"    {edit.line()}")
         return "\n".join(lines)
 
@@ -2071,7 +2130,133 @@ def _vanished_target(address: str, before, edit: FieldEdit, label: str,
         return apply_module.WriteTarget(
             address, "s", f"{label}: DCA/mute-group tags -> none ({edit.path} changed by the "
             "change)", lambda current: apply_module._merge_tags(current, [], []), before.stage)
+    out = _OUTPUT_LEAF.match(address)
+    if out:
+        # An output socket the change takes off the object ("Remove
+        # all the AES50-A outputs"): left alone, the desk keeps feeding it, and the
+        # engineer's instruction is not carried out. Its source is switched OFF --
+        # not the initialized reading, which on a local output is the Main mix
+        # (a fresh desk sends Main L/R out of LCL 7-8): removing an output never
+        # puts other audio on it. Its other leaves read as initialized.
+        group, socket = out.group(1), out.group(2)
+        spelled = input_list.format_socket(group, int(socket))
+        if leaf == "grp":
+            return apply_module.WriteTarget(
+                address, "s", f"{label}: output {spelled} -> off (taken off it by the change)",
+                apply_module._const("OFF"), before.stage)
+        from atoo import initialize
+        cleared = [x for x in initialize.freed_leaves(console_model, address) if x.address == address]
+        if cleared:
+            return apply_module.WriteTarget(
+                address, cleared[0].value_type,
+                f"{label}: output {spelled} {leaf} -> as initialized (taken off it by the change)",
+                apply_module._const(cleared[0].value), before.stage)
     return None
+
+
+#: The fields that say where an object goes out: its first socket and the whole list.
+_SOCKET_FIELDS = {"busses": ("destination", "destinations"), "outputs": ("patch", "patches")}
+
+
+def _plain_value(path: str, value) -> str | None:
+    """A field's value in words for the summary, or None when it has none short enough (a whole
+    processing block): no JSON."""
+    if value is None:
+        return "none"
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    if path.split(".")[0] in ("patch", "patches", "destination", "destinations") or (
+            isinstance(value, list) and all(isinstance(v, (str, int, float)) for v in value)):
+        return format_value(path, value)
+    if isinstance(value, dict) and isinstance(value.get("preset"), str):
+        return f"{value['preset']}'s values"
+    return None
+
+
+def _plain_edit(edit) -> str:
+    """One edited field in words: "preset Vox Verb -> Snare Verb", "bus_sends: MON3 level -144 ->
+    -10", or "<field> changed" for a value with no short form."""
+    if edit.path == "bus_sends":
+        return edit.describe()
+    old, new = _plain_value(edit.path, edit.old), _plain_value(edit.path, edit.new)
+    return f"{edit.path} {old} -> {new}" if old is not None and new is not None else f"{edit.path} changed"
+
+
+def _bus_out(entry) -> list:
+    if not isinstance(entry, dict):
+        return []
+    many = entry.get("destinations")
+    if isinstance(many, list) and many:
+        return many
+    one = entry.get("destination")
+    return [one] if isinstance(one, dict) else []
+
+
+def edit_summary(amendment) -> list[dict]:
+    """`plain_summary`'s lines for the objects already on the desk that a change edits, as
+    `{"line", "live"}`: `live` when one of its edits moves audio or switches 48V the moment it is
+    written. For the review page's Edited list, one line per object."""
+    live = {(e.key, e.name) for e in amendment.edits if e.moves_audio or e.switches_phantom}
+    return [{"line": line, "live": key in live} for key, line in _edit_lines(amendment)]
+
+
+def _verdict_lines(amendment) -> list[str]:
+    lines = []
+    for change in amendment.changes:
+        if change.kind in (ChangeKind.UNCHANGED, ChangeKind.EDITED):
+            continue
+        at = f" -> {change.slot}" if change.slot else ""
+        why = f": {change.reason}" if change.kind in BLOCKING_KINDS else ""
+        lines.append(f"{change.kind.value} {change.kind_of_object} {change.where}{at}{why}")
+    return lines
+
+
+def plain_summary(amendment) -> list[str]:
+    """What a change does on the desk, one line per object, in words: where an edited
+    bus or output goes out before and after, naming the sockets it leaves ("bus 'MON1': out on
+    AES50-A 41, SC 1 -> SC 1 (AES50-A 41 off)"), each other edited field as `describe` says it,
+    and an added, dropped, moved or refused object as its verdict says it. Each object once; an
+    object whose edits change nothing a reader would see is left out."""
+    return _verdict_lines(amendment) + [line for _key, line in _edit_lines(amendment)]
+
+
+def _edit_lines(amendment) -> list[tuple[tuple[str, str], str]]:
+    """`((plan key, name), line)` for each object already on the desk the change edits."""
+    out: list[tuple[tuple[str, str], str]] = []
+    groups: dict[tuple[str, str], list] = {}
+    for edit in amendment.edits:
+        groups.setdefault((edit.key, edit.name), []).append(edit)
+    for (key, name), edits in groups.items():
+        before = edited_object(amendment.applied_plan, edits[0])
+        after = edited_object(amendment.effective_plan, edits[0])
+        fields = _SOCKET_FIELDS.get(key, ())
+        parts: list[str] = []
+        if any(e.path in fields for e in edits):
+            was, now = _object_sockets(key, before), _object_sockets(key, after)
+            words = ((out_words(_bus_out(before)), out_words(_bus_out(after))) if key == "busses"
+                     else (socket_words(was) or "none", socket_words(now) or "none"))
+            if words[0] != words[1]:
+                gone = [x for x in was if x not in now]
+                new = [x for x in now if x not in was]
+                notes = ([f"{socket_words(gone)} off"] if gone else []) + ([f"{socket_words(new)} new"] if new else [])
+                tail = f" ({'; '.join(notes)})" if notes else ""
+                if not now and key == "outputs":
+                    tail += ", and it stays, with no output"
+                parts.append(f"out on {words[0]} -> {words[1]}{tail}")
+        paths = {e.path for e in edits}
+        for e in edits:
+            if e.path in fields or (e.path == "preset_values" and "preset" in paths):
+                continue                # a preset's values go with the preset's own line
+            parts.append(_plain_edit(e))
+        if parts:
+            out.append(((key, name), f"{edits[0].word} {name!r}: " + "; ".join(parts)))
+    return out
+
+
+#: An output socket's own leaf: `/io/out/{group}/{n}/{leaf}`.
+_OUTPUT_LEAF = re.compile(r"^/io/out/(\w+)/(\d+)/(\w+)$")
 
 
 def _plan_edits(effective_plan: dict, edits: list[FieldEdit], occupancy: list[StripStatus],
@@ -2165,7 +2350,7 @@ def _plan_edits(effective_plan: dict, edits: list[FieldEdit], occupancy: list[St
             old = edited_object(reverted, edit) or {}
             own = set(_bus_output_sockets(old)) if edit.key == "busses" else {
                 (clause.get("group"), n)
-                for clause in plan_compat.output_patches(old) if isinstance(clause, dict)
+                for clause in plan_outputs.output_patches(old) if isinstance(clause, dict)
                 for n in clause.get("sockets") or []} if edit.key == "outputs" else set()
             return None if key in own else "another output of the plan on the desk"
         return None
@@ -2173,6 +2358,8 @@ def _plan_edits(effective_plan: dict, edits: list[FieldEdit], occupancy: list[St
     extra: dict[str, object] = {}
     written: list[FieldEdit] = []
     renumbered_together: set[tuple[str, str]] = set()
+    sockets_together: set[tuple[str, str]] = set()
+    effective_now = _target_map(effective_plan)
     for edit in present:
         label = edit_label(edit)
         variant = copy.deepcopy(reverted)
@@ -2187,6 +2374,22 @@ def _plan_edits(effective_plan: dict, edits: list[FieldEdit], occupancy: list[St
             for other in present:
                 if other is not edit and (other.key, other.name) == (edit.key, edit.name) \
                         and other.path in ("index", "kind"):
+                    set_path(edited_object(variant, other), other.path, other.new)
+        sockets = _SOCKET_FIELDS.get(edit.key, ())
+        if edit.path in sockets:
+            # Where an object goes out is one setting held twice: the first
+            # socket (`patch`, `destination`) and the whole list (`patches`,
+            # `destinations`). Taken one at a time, neither moves an address
+            # while the other still states the old sockets ("patches
+            # -> []" wrote nothing because `patch` still said A 45+46). So they
+            # are one move, as kind and number are.
+            if (edit.key, edit.name) in sockets_together:
+                written.append(edit)
+                continue
+            sockets_together.add((edit.key, edit.name))
+            for other in present:
+                if other is not edit and (other.key, other.name) == (edit.key, edit.name) \
+                        and other.path in sockets:
                     set_path(edited_object(variant, other), other.path, other.new)
         after = _target_map(variant)
         changed = [a for a, t in after.items() if a not in base or _probe(t) != _probe(base[a])]
@@ -2261,6 +2464,8 @@ def _plan_edits(effective_plan: dict, edits: list[FieldEdit], occupancy: list[St
         for address in vanished:
             if socket_clash(address, edit) or address.startswith("/fx/"):
                 continue
+            if _OUTPUT_LEAF.match(address) and address in effective_now:
+                continue                    # another object of the change takes the socket: its write stands
             target = _vanished_target(address, base[address], edit, label, freed_indices,
                                       console_model)
             if target is None:
@@ -2455,7 +2660,7 @@ def _plan_new_outputs(applied_plan: dict, amended_plan: dict, scope: AmendScope,
         kind, index = entry.get("kind"), entry.get("index")
         changes.append(Change(ChangeKind.ADDED, "output", repr(str(name)), "new output",
                               slot=f"{kind}:{index}" if kind and index else None))
-        for socket_clause in plan_compat.output_patches(entry):
+        for socket_clause in plan_outputs.output_patches(entry):
             if not isinstance(socket_clause, dict):
                 continue
             group = socket_clause.get("group")
@@ -2541,7 +2746,7 @@ def _bus_output_sockets(entry: dict) -> list[tuple[str, int]]:
     for destination in destinations:
         if not isinstance(destination, dict) or destination.get("type") != "dedicated_output":
             continue
-        for socket_clause in plan_compat.output_patches(destination):
+        for socket_clause in plan_outputs.output_patches(destination):
             if not isinstance(socket_clause, dict):
                 continue
             group = socket_clause.get("group")
@@ -3070,7 +3275,7 @@ def apply_amendment(amendment: Amendment, console, *, dry_run: bool = True,
     collision check finds an address that both plans write.
 
     A strip being **returned to free** rides the same path,
-    as `extra_targets`: journalled with its prior value, read back and
+    as `extra_targets`: journaled with its prior value, read back and
     proved like every other write, and behind the same single `--confirm`.
     There is deliberately no separate arming for a clear. OPTIONS-H:
     *"Exactly one screen in Atoo writes to a console. Two arming
@@ -3079,7 +3284,7 @@ def apply_amendment(amendment: Amendment, console, *, dry_run: bool = True,
     switch the user learns to tick, it is `release_refusal` -- and a
     second switch would invite ticking it past a refusal.
 
-    `desk` and `model_check` are journalled exactly as `apply` journals
+    `desk` and `model_check` are journaled exactly as `apply` journals
     them (`apply_plan`'s own arguments): the desk block with its raw
     `model_token`, and what `preflight`'s `apply.check_desk_model` said
     when it said anything -- the cross-model INFO or the unmeasured-model
@@ -3098,11 +3303,25 @@ def apply_amendment(amendment: Amendment, console, *, dry_run: bool = True,
             f"{len(targets.collisions)} address(es) in this amend's scope are also written by "
             "the applied plan, which means the scope is wrong:\n"
             + "\n".join(f"  {a}" for a in targets.collisions[:20]))
+    extra = targets.releases + list(amendment.edit_extra) + targets.shift_clears
+    extra_ids = {id(t) for t in extra}
+    read = amendment.read_from_desk
+
+    def owned(target) -> bool:
+        # What the patch read off the desk is written by `edit_extra` alone,
+        # at the values it read: the preview leaves the plan's own render of
+        # those addresses out (`amendment_targets`), so the write does too
+        #  -- no address twice, and the count written is the
+        # count the armed preview showed. The extra targets pass this same
+        # filter, so they are told apart by identity, not by address.
+        return amendment.allows(target) and (id(target) in extra_ids
+                                             or target.address not in read)
+
     return apply_module.apply_plan(
         amendment.effective_plan, console,
         dry_run=dry_run, journal_path=journal_path,
-        target_filter=amendment.allows,
-        extra_targets=targets.releases + list(amendment.edit_extra) + targets.shift_clears,
+        target_filter=owned,
+        extra_targets=extra,
         journal_scope=amendment.journal_scope(),
         desk=desk, model_check=model_check, phases=phases,
     )
@@ -3247,6 +3466,9 @@ class Preflight:
                 "errors": [str(f) for f in verify.errors],
                 "warnings": [str(f) for f in verify.warnings],
                 "report": verify.report(),
+                # The same, as findings the page's Findings pane draws.
+                "findings": [f.to_dict() for f in [*verify.errors, *verify.warnings]
+                             if hasattr(f, "to_dict")],
             },
             "model_check": self.journal_model_check(),
             "missing": [m["line"] for m in self.missing],

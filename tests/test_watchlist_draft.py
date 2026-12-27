@@ -200,9 +200,9 @@ def test_an_unknown_key_is_dropped_and_a_bad_condition_refused_alone(capsys):
     assert [c["id"] for c in out] == ["main-pa-muted", "lead-vox-muted"]
     assert "index" not in out[0]
     err = capsys.readouterr().err
-    assert ("INFO watch-conditions draft: watch_conditions[0] ('main-pa-muted'): dropped unknown "
+    assert ("NOTE watch-conditions draft: watch_conditions[0] ('main-pa-muted'): dropped unknown "
             "key(s) index") in err
-    assert "INFO watch-conditions draft: refused watch_conditions[2]" in err
+    assert "NOTE watch-conditions draft: refused watch_conditions[2]" in err
     assert "unknown field 'gain'" in err
 
 
